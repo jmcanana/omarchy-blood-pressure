@@ -47,56 +47,54 @@ def _dirs(args: argparse.Namespace) -> tuple[Path, Path]:
 
 # Commands that only read. A re-sent read runs again; a re-sent change never does.
 READ_OPS = frozenset({"summary", "patients", "seen", "telemetry"})
-LEDGER_KEEP = 64
 
 
-class CommandLedger:
-    """The ids of the changes the sidecar has run, with each one's outcome, in a private file that outlives a
-    restart. The panel re-sends an unanswered command with the same id, so this is what makes a change run once.
-    A replay carries `ok` and `error` only, not the change's other fields (an added patient's id, a trusted
-    cuff's tail): today's panel reads none of them and asks for a fresh summary after any change."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        try:
-            entries = json.loads(path.read_text(encoding="utf-8"))
-            self.entries = [(str(cid), {"ok": bool(ok), "error": str(error)}) for cid, ok, error in entries]
-        except (OSError, ValueError, TypeError):
-            self.entries = []
-
-    def outcome(self, command_id: str) -> dict | None:
-        for cid, outcome in reversed(self.entries):
-            if cid == command_id:
-                return outcome
-        return None
-
-    def record(self, command_id: str, body: dict) -> None:
-        outcome = {"ok": bool(body.get("ok")), "error": str(body.get("error", ""))}
-        self.entries = (self.entries + [(command_id, outcome)])[-LEDGER_KEEP:]
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps([[cid, kept["ok"], kept["error"]] for cid, kept in self.entries]), encoding="utf-8"
-        )
-        os.chmod(temporary, 0o600)
-        temporary.replace(self.path)
-
-
-def _run_command(store: Store, ledger: CommandLedger, command: dict) -> dict:
-    """One command's response body. A change whose id has run before answers its recorded outcome instead."""
+def _run_command(store: Store, command: dict) -> dict:
+    """One command's response body. The panel re-sends an unanswered command with the same id, and a claim left by
+    a crash is handled again, so a change and the record that it ran are saved by one commit: whenever the sidecar
+    dies, the change is either there with its record or not there at all. A change whose id is on record answers
+    with `ok` and `error` only, not its other fields (an added patient's id, a trusted cuff's tail): the panel
+    reads none of them and asks for a fresh summary after any change."""
     command_id = str(command.get("id", ""))
-    changes = command.get("op") not in READ_OPS
-    earlier = ledger.outcome(command_id) if command_id and changes else None
+    if not command_id or command.get("op") in READ_OPS:
+        return _answer(store, command)
+    earlier = store.command_outcome(command_id)
     if earlier is not None:
         return {**earlier, "repeated": True}
+    return _answer(store, command, command_id)
+
+
+def _answer(store: Store, command: dict, record_as: str = "") -> dict:
+    """Handle one command. Every write is in one transaction, with the record when there is an id to record."""
     try:
-        body = handle(store, command)
+        with store.transaction():
+            body = handle(store, command)
+            if record_as:
+                store.record_command(record_as, bool(body.get("ok")), str(body.get("error", "")))
+        return body
     except ValueError as exc:
         body = {"ok": False, "error": str(exc)[:80]}
     except Exception:
         body = {"ok": False, "error": "command failed"}
-    if command_id and changes:
-        ledger.record(command_id, body)
+    # The failed change was rolled back, so a crash before this record only means it is tried again.
+    if record_as:
+        store.record_command(record_as, False, body["error"])
     return body
+
+
+def _adopt_old_record(store: Store, path: Path) -> None:
+    """Version 0.1.4 kept the record in a file of its own. Move it into the database once."""
+    try:
+        entries = [(str(cid), bool(ok), str(error)) for cid, ok, error in json.loads(path.read_text(encoding="utf-8"))]
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, TypeError):
+        entries = []
+    with store.transaction():
+        for command_id, ok, error in entries:
+            if store.command_outcome(command_id) is None:
+                store.record_command(command_id, ok, error)
+    path.unlink(missing_ok=True)
 
 
 async def _commands_clean(store: Store, state: Path, live: dict) -> None:
@@ -105,7 +103,7 @@ async def _commands_clean(store: Store, state: Path, live: dict) -> None:
     command_path = state / "command.json"
     claimed_path = state / "command.claimed"
     response_path = state / "response.json"
-    ledger = CommandLedger(state / "commands.done")
+    _adopt_old_record(store, state / "commands.done")
     while True:
         # Keep the directory 0700 even if something recreated it; a claim left by a crash is
         # handled before any new command.
@@ -122,7 +120,7 @@ async def _commands_clean(store: Store, state: Path, live: dict) -> None:
         except ValueError:
             body = {"ok": False, "error": "command was not JSON"}
         else:
-            body = _run_command(store, ledger, command if isinstance(command, dict) else {})
+            body = _run_command(store, command if isinstance(command, dict) else {})
             command = command if isinstance(command, dict) else {}
         claimed_path.unlink(missing_ok=True)
         write_response(response_path, str(command.get("id", "")), body)

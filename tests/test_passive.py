@@ -747,53 +747,75 @@ class StoreCountTests(unittest.TestCase):
         self.assertEqual(store.trusted_beacons(), ["", "generic"])
 
 
-class LedgerTests(unittest.TestCase):
+class CommandOnceTests(unittest.TestCase):
     def test_a_change_runs_once_and_a_read_runs_again(self) -> None:
-        from pressure.sidecar import CommandLedger, _run_command
+        from pressure.sidecar import _run_command
+        from pressure.store import Store
 
         store, _root = _store()
-        ledger = CommandLedger(store.state_dir / "commands.done")
-        first = _run_command(store, ledger, {"op": "add_patient", "alias": "North", "id": "s-1"})
-        again = _run_command(store, ledger, {"op": "add_patient", "alias": "North", "id": "s-1"})
-        self.assertTrue(first["ok"])
-        self.assertEqual(again, {"ok": True, "error": "", "repeated": True})
-        self.assertEqual(len(store.patients()), 1)
-        # After a restart the record is read back from its file.
-        reborn = CommandLedger(store.state_dir / "commands.done")
-        self.assertEqual(_run_command(store, reborn, {"op": "add_patient", "alias": "North", "id": "s-1"})["repeated"], True)
-        self.assertEqual(len(store.patients()), 1)
-        self.assertEqual(oct((store.state_dir / "commands.done").stat().st_mode & 0o777), "0o600")
-        self.assertIn("patients", _run_command(store, reborn, {"op": "patients", "id": "s-2"}))
-        self.assertIn("patients", _run_command(store, reborn, {"op": "patients", "id": "s-2"}))
+        add = {"op": "add_patient", "alias": "North", "id": "s-1"}
+        self.assertTrue(_run_command(store, add)["ok"])
+        self.assertEqual(_run_command(store, add), {"ok": True, "error": "", "repeated": True})
+        store.close()
+        reborn = Store(store.data_dir, store.state_dir)
+        self.assertEqual(_run_command(reborn, add), {"ok": True, "error": "", "repeated": True})
+        self.assertEqual(len(reborn.patients()), 1)
+        self.assertIn("patients", _run_command(reborn, {"op": "patients", "id": "s-2"}))
+        self.assertIn("patients", _run_command(reborn, {"op": "patients", "id": "s-2"}))
+        # Without an id there is nothing to recognise it by, so it runs again.
+        for _time in range(2):
+            self.assertTrue(_run_command(reborn, {"op": "add_patient", "alias": "South"})["ok"])
+        self.assertEqual(len(reborn.patients()), 3)
 
     def test_a_failed_change_replays_its_failure(self) -> None:
-        from pressure.sidecar import CommandLedger, _run_command
+        from pressure.sidecar import _run_command
 
         store, _root = _store()
-        ledger = CommandLedger(store.state_dir / "commands.done")
-        first = _run_command(store, ledger, {"op": "rename_patient", "patient": 99, "alias": "x", "id": "s-3"})
-        self.assertFalse(first["ok"])
-        replay = _run_command(store, CommandLedger(store.state_dir / "commands.done"), {"op": "rename_patient", "id": "s-3"})
-        self.assertEqual(replay, {"ok": False, "error": first["error"], "repeated": True})
-        broken = _run_command(store, ledger, {"op": "nonsense", "id": "s-4"})
-        self.assertFalse(broken["ok"])
-        crashed = _run_command(store, ledger, {"op": "set_under_13", "id": "s-5"})
+        first = _run_command(store, {"op": "rename_patient", "patient": 99, "alias": "x", "id": "s-3"})
+        self.assertEqual(first, {"ok": False, "error": "unknown patient"})
+        replay = _run_command(store, {"op": "rename_patient", "id": "s-3"})
+        self.assertEqual(replay, {"ok": False, "error": "unknown patient", "repeated": True})
+        self.assertEqual(_run_command(store, {"op": "nonsense", "id": "s-4"}), {"ok": False, "error": "unknown command"})
+        self.assertTrue(_run_command(store, {"op": "nonsense", "id": "s-4"})["repeated"])
+        crashed = _run_command(store, {"op": "set_under_13", "id": "s-5"})
         self.assertEqual(crashed, {"ok": False, "error": "command failed"})
 
-    def test_the_ledger_keeps_the_last_64_and_survives_a_bad_file(self) -> None:
-        from pressure.sidecar import LEDGER_KEEP, CommandLedger
+    def test_a_change_that_fails_part_way_leaves_nothing(self) -> None:
+        from pressure.sidecar import _run_command
 
-        path = Path(tempfile.mkdtemp()) / "commands.done"
-        path.write_text("not json", encoding="utf-8")
-        ledger = CommandLedger(path)
-        self.assertEqual(ledger.entries, [])
-        for number in range(LEDGER_KEEP + 3):
-            ledger.record(f"s-{number}", {"ok": True})
-        reborn = CommandLedger(path)
-        self.assertEqual(len(reborn.entries), LEDGER_KEEP)
-        self.assertIsNone(reborn.outcome("s-0"))
-        self.assertEqual(reborn.outcome(f"s-{LEDGER_KEEP + 2}"), {"ok": True, "error": ""})
-        self.assertIsNone(CommandLedger(path).outcome("missing"))
+        store, _root = _store()
+        with mock.patch.object(store, "put_setting", side_effect=RuntimeError):
+            body = _run_command(store, {"op": "add_patient", "alias": "North", "id": "s-6"})
+        self.assertEqual(body, {"ok": False, "error": "command failed"})
+        self.assertEqual(store.patients(), [])
+        self.assertTrue(_run_command(store, {"op": "add_patient", "alias": "North", "id": "s-7"})["ok"])
+
+    def test_the_record_keeps_the_last_64(self) -> None:
+        from pressure.store import COMMANDS_KEPT
+
+        store, _root = _store()
+        for number in range(COMMANDS_KEPT + 3):
+            store.record_command(f"s-{number}", True, "")
+        self.assertIsNone(store.command_outcome("s-2"))
+        self.assertEqual(store.command_outcome("s-3"), {"ok": True, "error": ""})
+        self.assertEqual(store.command_outcome(f"s-{COMMANDS_KEPT + 2}"), {"ok": True, "error": ""})
+
+    def test_the_record_file_of_0_1_4_is_adopted_once(self) -> None:
+        from pressure.sidecar import _adopt_old_record, _run_command
+
+        store, _root = _store()
+        old = store.state_dir / "commands.done"
+        _adopt_old_record(store, old)
+        store.record_command("s-2", True, "")
+        old.write_text('[["s-1", true, ""], ["s-2", false, "late"]]', encoding="utf-8")
+        _adopt_old_record(store, old)
+        self.assertFalse(old.exists())
+        self.assertTrue(_run_command(store, {"op": "add_patient", "alias": "North", "id": "s-1"})["repeated"])
+        self.assertEqual(store.patients(), [])
+        self.assertEqual(store.command_outcome("s-2"), {"ok": True, "error": ""})
+        old.write_text("not json", encoding="utf-8")
+        _adopt_old_record(store, old)
+        self.assertFalse(old.exists())
 
     def test_a_command_file_that_is_not_json_gets_an_error(self) -> None:
         from pressure import sidecar
