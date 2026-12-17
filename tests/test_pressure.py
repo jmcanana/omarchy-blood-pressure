@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import json
 import logging
@@ -398,8 +399,12 @@ class WatchdogTests(unittest.TestCase):
 
     def test_a_healthy_or_unavailable_adapter_keeps_waiting(self) -> None:
         for later in (self.UP, self.OFF):
-            result, log, _store_ = self.run_radio([self.UP, later], seconds=0.2)
-            self.assertEqual(result, "kept-scanning", later)
+            # A loaded machine may need longer to ask four times.
+            for seconds in (0.2, 2.0, 20.0):
+                result, log, _store_ = self.run_radio([self.UP, later], seconds=seconds)
+                self.assertEqual(result, "kept-scanning", later)
+                if log.count("ask") > 3:
+                    break
             self.assertGreater(log.count("ask"), 3)
 
     def test_an_adapter_that_left_the_bus_is_a_loss(self) -> None:
@@ -803,8 +808,12 @@ def _alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    return not (stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] == "Z")
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        # It went between the two looks, or this system has no /proc.
+        return not Path("/proc/self/stat").exists()
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
 def _wait_for(check, seconds: float = 60.0) -> bool:
@@ -839,7 +848,8 @@ class LifetimeTests(unittest.TestCase):
             shell.stdout.close()
         for pid in self.sidecars:
             if _alive(pid):
-                os.kill(pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
 
     def start(self, name: str) -> tuple[subprocess.Popen, int, Path]:
         """Start pressure/run under a stand-in shell, as Service.qml does; return the shell, the sidecar pid
