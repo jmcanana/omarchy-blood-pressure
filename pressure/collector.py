@@ -147,8 +147,8 @@ async def drain(
         if now - last_rx > quiet_seconds:
             break
 
-    if clock == CLOCK_UNCHECKED and store.trusted_beacon(address) != "transfer":
-        # A generic monitor may have no clock to read, so its stamps are taken as they are.
+    if store.trusted_beacon(address) == "generic" and not store.clock_answered(address):
+        # A generic monitor that has never answered a clock read may have no clock, so its stamps are taken as they are.
         store.settle_clock(address, CLOCK_RIGHT)
     return {
         "cuff_released": not link.is_connected(),

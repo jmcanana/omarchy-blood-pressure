@@ -892,6 +892,16 @@ Panel {
                     return (c.morning_higher ? "Morning runs higher" : (c.wider ? "The sides differ" : "Within 10 mmHg")) + " (" + counts + "). Morning is 4:00–9:59, evening 18:00–1:59."
                   }
                 }
+                Text {
+                  readonly property int waiting: root.summary.clock_waiting || 0
+                  visible: waiting > 0
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  color: root.ink2
+                  font.family: root.family
+                  font.pixelSize: Style.font.caption
+                  text: (waiting === 1 ? "1 reading is" : waiting + " readings are") + " left out until a sync checks the cuff clock."
+                }
               }
             }
           }

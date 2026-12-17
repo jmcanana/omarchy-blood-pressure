@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from pressure.fake import measurement
 from pressure.store import Store
+from pressure.trends import CLOCK_RIGHT
 
 _ADDRESS = "00:00:00:00:00:01"
 _IRREGULAR = 0x0004
@@ -64,6 +65,7 @@ def _add(store: Store, user: int, moment: datetime, values: tuple[int, int, int,
             "tail": "",
         },
         "standard",
+        clock=CLOCK_RIGHT,
     )
 
 

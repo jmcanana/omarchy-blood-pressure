@@ -1306,12 +1306,18 @@ class ClockSetTests(unittest.TestCase):
             asyncio.run(drain(link, store, address, quiet_seconds=0.3, first_wait=0.3, tail_after=0.1))
             return [item["time_source"] for item in store.readings_for(None)]
 
-        for offset, settled in ((timedelta(hours=1), "cuff-off"), (timedelta(0), "cuff")):
-            with self.subTest(offset=offset):
+        # A cuff trusted before the beacon was kept has none on record.
+        for offset, settled, beacon in (
+            (timedelta(hours=1), "cuff-off", "transfer"),
+            (timedelta(0), "cuff", "transfer"),
+            (timedelta(hours=1), "cuff-off", ""),
+        ):
+            with self.subTest(offset=offset, beacon=beacon):
                 store, _root = _store()
-                store.trust(address, "Synthetic", "transfer")
+                store.trust(address, "Synthetic", beacon)
                 self.assertEqual(sync(store, 1, fail_reads=True), ["cuff-unchecked"])
                 self.assertEqual(sum(bucket["n"] for bucket in store.summary(None, "aha")["hours"]), 0)
+                self.assertEqual(store.summary(None, "aha")["clock_waiting"], 1)
                 store.add_reading("00:00:00:00:00:0f", {**parse_measurement(measurement(118, 76, (2024, 8, 1, 9, 0, 0), 60)),
                                                         "raw": "other"}, "standard", clock="cuff-unchecked")
                 clock = {CURRENT_TIME: clock_payload(datetime.now().astimezone() + offset)}
@@ -1320,6 +1326,10 @@ class ClockSetTests(unittest.TestCase):
         store, _root = _store()
         store.trust(address, "Synthetic", "generic")
         self.assertEqual(sync(store, 1, fail_reads=True), ["cuff"])
+        # Once it has answered, it has a clock, and its readings wait for the next answer.
+        clock = {CURRENT_TIME: clock_payload(datetime.now().astimezone() + timedelta(hours=1))}
+        self.assertEqual(sync(store, 2, responses=clock), ["cuff", "cuff-off"])
+        self.assertEqual(sync(store, 3, fail_reads=True), ["cuff", "cuff-off", "cuff-unchecked"])
 
     def test_a_record_after_the_tail_began_is_marked_too(self) -> None:
         import asyncio

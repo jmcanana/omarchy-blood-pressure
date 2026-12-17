@@ -18,7 +18,7 @@ from pathlib import Path
 from pressure.blp import mmhg, status_bits
 from pressure import view
 from pressure.categories import CHILD, reading_concern
-from pressure.trends import CLOCK_RIGHT, CLOCK_UNCHECKED, notices, period_contrast
+from pressure.trends import CLOCK_UNCHECKED, notices, period_contrast
 
 # Outcomes of finished commands kept for a re-sent or replayed command to find.
 COMMANDS_KEPT = 64
@@ -431,7 +431,7 @@ class Store:
 
     @_one_commit
     def add_reading(
-        self, address: str, parsed: dict, source: str, received_at: str | None = None, clock: str = CLOCK_RIGHT
+        self, address: str, parsed: dict, source: str, received_at: str | None = None, clock: str = CLOCK_UNCHECKED
     ) -> int | None:
         """Returns the new row id, or None for a reading already stored. `clock` is what is known of the cuff
         clock that stamped it."""
@@ -478,6 +478,14 @@ class Store:
             "UPDATE reading SET time_source = ? WHERE address = ? AND time_source = ?",
             (clock, address.lower(), CLOCK_UNCHECKED),
         )
+
+    def clock_answered(self, address: str) -> bool:
+        """Whether this monitor has ever answered a clock read, so it has a clock to wait for."""
+        row = self._db.execute(
+            "SELECT 1 FROM telemetry WHERE address = ? AND kind IN ('clock-read', 'clock-unknown') LIMIT 1",
+            (address.lower(),),
+        ).fetchone()
+        return row is not None
 
     @_one_commit
     def add_telemetry(self, address: str | None, kind: str, body: dict) -> None:
@@ -612,6 +620,7 @@ class Store:
             "notices": notices(readings, table, clock_known=clock_known),
             "unassigned": self.count_unassigned(),
             "clock_checked": clock_known,
+            "clock_waiting": sum(1 for item in readings if item["time_source"] == CLOCK_UNCHECKED),
             "clock_skew_minutes": self._clock_skew_minutes(),
             "clock_unset": self._clock_unset(),
             "last_sync": self.last_sync(),
