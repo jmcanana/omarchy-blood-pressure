@@ -77,7 +77,7 @@ Reports for other monitors are welcome.
 
 You need Omarchy, a Bluetooth adapter, and Python 3.12 or newer (3.11 also starts but is untested; the sidecar refuses anything older and says so in the panel).
 
-On Omarchy 4.5 or later, use v0.1.4 or newer: earlier versions lose the theme's colours there and draw the panel in black.
+On Omarchy 4.5 or later, use v0.1.4 or newer: earlier versions lose the theme's colours there.
 
 ```sh
 omarchy plugin add https://github.com/jmcanana/omarchy-blood-pressure.git --enable --yes
