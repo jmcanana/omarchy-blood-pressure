@@ -146,19 +146,21 @@ Panel {
   }
 
   // The lane-name gutter fits the longest band name in the active table ("Hypertension" under ESC).
+  // FontMetrics measures without assigning a property: setting a TextMetrics text in here loops the binding.
   readonly property real laneGutter: {
+    // advanceWidth() is a call, so reading height is what re-runs this when the font changes.
+    if (laneMetrics.height <= 0) return Style.space(62)
     var widest = 0
     var keys = ["systolic", "diastolic", "pulse"]
     for (var k = 0; k < keys.length; k++) {
       var lanes = (root.strips[keys[k]] || {}).lanes || []
       for (var i = 0; i < lanes.length; i++) {
-        laneMetrics.text = lanes[i].label
-        widest = Math.max(widest, laneMetrics.advanceWidth)
+        widest = Math.max(widest, laneMetrics.advanceWidth(lanes[i].label))
       }
     }
     return Math.max(Style.space(62), Math.ceil(widest) + Style.space(10))
   }
-  TextMetrics {
+  FontMetrics {
     id: laneMetrics
     font.family: root.family
     font.pixelSize: Style.font.caption
