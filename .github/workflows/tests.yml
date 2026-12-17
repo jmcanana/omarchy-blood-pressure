@@ -30,11 +30,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Omarchy's plugin validator (Omarchy 4.0.4, pinned by commit and sha256)
+      - name: Omarchy's plugin validator (Omarchy 4.6.1, pinned by commit and sha256)
         env:
-          # The same bytes as /usr/bin/omarchy-plugin-validate in the omarchy 4.0.4-1 package.
-          VALIDATOR_URL: https://raw.githubusercontent.com/basecamp/omarchy/c668141e9c42b13c80c9ca4ea108e11708c5e8a5/bin/omarchy-plugin-validate
-          VALIDATOR_SHA256: f7507e5042eb970e3dc918bdf6bf251c7557443892a77e71a17d7019ddde72c8
+          # The same bytes as /usr/bin/omarchy-plugin-validate in the omarchy 4.6.1-1 package.
+          VALIDATOR_URL: https://raw.githubusercontent.com/basecamp/omarchy/9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c/bin/omarchy-plugin-validate
+          VALIDATOR_SHA256: b6f6aba33a329a5ccd339050fbb2ce82272b791dd1f0d6a28c1837caa035b8c4
         run: |
           curl -fsSL "$VALIDATOR_URL" -o "$RUNNER_TEMP/omarchy-plugin-validate"
           echo "$VALIDATOR_SHA256  $RUNNER_TEMP/omarchy-plugin-validate" | sha256sum -c -
