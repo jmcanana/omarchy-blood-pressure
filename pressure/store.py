@@ -18,10 +18,14 @@ from pathlib import Path
 from pressure.blp import mmhg, status_bits
 from pressure import view
 from pressure.categories import CHILD, reading_concern
-from pressure.trends import CLOCK_UNCHECKED, notices, period_contrast
+from pressure.trends import CLOCK_OFF, CLOCK_RIGHT, CLOCK_UNCHECKED, notices, period_contrast
 
 # Outcomes of finished commands kept for a re-sent or replayed command to find.
 COMMANDS_KEPT = 64
+
+CLOCK_TOLERANCE_SECONDS = 120
+# device.clock_right_since while the last clock read found the clock wrong.
+CLOCK_WRONG = "wrong"
 
 STATUS_KEYS = (
     "state",
@@ -69,6 +73,20 @@ def _clean_alias(alias: str) -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _stamp_fits(taken_at: str, right_since: str, received_at: str) -> bool:
+    """Whether a cuff's stamp lies between the moment its clock became right and the reading's arrival. Stamps
+    and `right_since` are local times without a zone, as the cuff keeps them; arrivals are UTC."""
+    slack = timedelta(seconds=CLOCK_TOLERANCE_SECONDS)
+    try:
+        taken = datetime.fromisoformat(taken_at)
+    except ValueError:
+        return False  # not a date, so not a time of day to rely on either
+    arrived = datetime.fromisoformat(received_at).astimezone().replace(tzinfo=None)
+    if right_since and (right_since == CLOCK_WRONG or taken < datetime.fromisoformat(right_since) - slack):
+        return False
+    return taken <= arrived + slack
 
 
 def _private_dir(path: Path) -> None:
@@ -132,7 +150,8 @@ class Store:
                 features INTEGER,
                 mtu INTEGER,
                 last_seen TEXT,
-                trusted_beacon TEXT NOT NULL DEFAULT ''
+                trusted_beacon TEXT NOT NULL DEFAULT '',
+                clock_right_since TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS binding (
                 address TEXT NOT NULL,
@@ -188,6 +207,12 @@ class Store:
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(device)")}
         if "trusted_beacon" not in columns:
             self._db.execute("ALTER TABLE device ADD COLUMN trusted_beacon TEXT NOT NULL DEFAULT ''")
+        if "clock_right_since" not in columns:
+            with self.transaction():
+                self._db.execute("ALTER TABLE device ADD COLUMN clock_right_since TEXT NOT NULL DEFAULT ''")
+                if self.setting("clock_checked") == "0":
+                    # The last sync of an earlier version found the clock wrong, and did not say on which monitor.
+                    self._db.execute("UPDATE device SET clock_right_since = ?", (CLOCK_WRONG,))
         patient_columns = {row[1] for row in self._db.execute("PRAGMA table_info(patient)")}
         if "under_13" not in patient_columns:
             self._db.execute("ALTER TABLE patient ADD COLUMN under_13 INTEGER NOT NULL DEFAULT 0")
@@ -472,20 +497,42 @@ class Store:
         return cursor.lastrowid
 
     @_one_commit
-    def settle_clock(self, address: str, clock: str) -> None:
-        """Give this monitor's unchecked readings their answer, those of an earlier sync cut short included."""
+    def note_clock(self, address: str, *, right: bool) -> None:
+        """Keep since when this monitor's clock is known to be right. The first right read after a wrong one
+        starts that time, whoever corrected the clock; "" means it has never been found wrong."""
+        since = self._clock_right_since(address)
+        if not right:
+            since = CLOCK_WRONG
+        elif since == CLOCK_WRONG:
+            since = datetime.now().isoformat(timespec="seconds")
+        self._db.execute("UPDATE device SET clock_right_since = ? WHERE address = ?", (since, address.lower()))
+
+    def _clock_right_since(self, address: str) -> str:
+        row = self._db.execute("SELECT clock_right_since FROM device WHERE address = ?", (address.lower(),)).fetchone()
+        return str(row["clock_right_since"]) if row else ""
+
+    @_one_commit
+    def settle_clock_off(self, address: str) -> None:
+        """This monitor's clock was found wrong: every unchecked reading from it has an unreliable time."""
         self._db.execute(
             "UPDATE reading SET time_source = ? WHERE address = ? AND time_source = ?",
-            (clock, address.lower(), CLOCK_UNCHECKED),
+            (CLOCK_OFF, address.lower(), CLOCK_UNCHECKED),
         )
 
-    def clock_answered(self, address: str) -> bool:
-        """Whether this monitor has ever answered a clock read, so it has a clock to wait for."""
-        row = self._db.execute(
-            "SELECT 1 FROM telemetry WHERE address = ? AND kind IN ('clock-read', 'clock-unknown') LIMIT 1",
-            (address.lower(),),
-        ).fetchone()
-        return row is not None
+    @_one_commit
+    def settle_clock_right(self, address: str) -> None:
+        """This monitor's clock is right now. An unchecked reading's time is right too if it falls between the
+        moment the clock was last corrected and the moment the reading arrived."""
+        since = self._clock_right_since(address)
+        waiting = self._db.execute(
+            "SELECT id, taken_at, received_at FROM reading WHERE address = ? AND time_source = ?",
+            (address.lower(), CLOCK_UNCHECKED),
+        ).fetchall()
+        for row in waiting:
+            right = _stamp_fits(row["taken_at"], since, row["received_at"])
+            self._db.execute(
+                "UPDATE reading SET time_source = ? WHERE id = ?", (CLOCK_RIGHT if right else CLOCK_OFF, row["id"])
+            )
 
     @_one_commit
     def add_telemetry(self, address: str | None, kind: str, body: dict) -> None:

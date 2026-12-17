@@ -807,7 +807,8 @@ def _alive(pid: int) -> bool:
     return not (stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] == "Z")
 
 
-def _wait_for(check, seconds: float = 8.0) -> bool:
+def _wait_for(check, seconds: float = 60.0) -> bool:
+    """The deadline only bounds a failure, and a loaded machine can take many seconds to start a sidecar."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if check():
@@ -1291,45 +1292,117 @@ class ClockSetTests(unittest.TestCase):
                 self.assertEqual(sum(bucket["n"] for bucket in shown["hours"]), 0 if source == "cuff-off" else 2)
                 self.assertEqual(period_contrast(readings, "aha")["morning_n"], 0 if source == "cuff-off" else 2)
 
-    def test_a_sync_that_could_not_read_the_clock_is_settled_by_the_next(self) -> None:
+    ADDRESS = "00:00:00:00:00:0e"
+
+    def sync(self, store, *stamps, clock=None, **link_options) -> list[str]:
+        """One sync of readings with these stamps from a cuff whose clock is `clock` off this computer's, or cannot
+        be read when None. Returns every stored reading's time source, oldest row first."""
         import asyncio
-        from datetime import datetime, timedelta
+        from datetime import datetime
 
         from pressure.blp import BP_MEASUREMENT, CURRENT_TIME
         from pressure.radio import clock_payload
 
-        address = "00:00:00:00:00:0e"
+        records = [(BP_MEASUREMENT, measurement(118, 76, stamp.timetuple()[:6], 60)) for stamp in stamps]
+        if isinstance(clock, bytes):
+            link_options["responses"] = {CURRENT_TIME: clock}
+        elif clock is not None:
+            link_options["responses"] = {CURRENT_TIME: clock_payload(datetime.now().astimezone() + clock)}
+        else:
+            link_options["fail_reads"] = True
+        link = FakeLink(records, uuids=[BP_MEASUREMENT], **link_options)
+        asyncio.run(drain(link, store, self.ADDRESS, quiet_seconds=0.3, first_wait=0.3, tail_after=0.1))
+        return [row["time_source"] for row in store._db.execute("SELECT time_source FROM reading ORDER BY id")]
 
-        def sync(store, day, **link_options) -> list[str]:
-            record = measurement(118, 76, (2024, 7, day, 9, 0, 0), 60)
-            link = FakeLink([(BP_MEASUREMENT, record)], uuids=[BP_MEASUREMENT], **link_options)
-            asyncio.run(drain(link, store, address, quiet_seconds=0.3, first_wait=0.3, tail_after=0.1))
-            return [item["time_source"] for item in store.readings_for(None)]
+    def test_a_sync_that_could_not_read_the_clock_is_settled_by_the_next(self) -> None:
+        from datetime import datetime, timedelta
 
+        day, hour, none = timedelta(days=1), timedelta(hours=1), timedelta(0)
+        now = datetime.now()
         # A cuff trusted before the beacon was kept has none on record.
-        for offset, settled, beacon in (
-            (timedelta(hours=1), "cuff-off", "transfer"),
-            (timedelta(0), "cuff", "transfer"),
-            (timedelta(hours=1), "cuff-off", ""),
-        ):
-            with self.subTest(offset=offset, beacon=beacon):
-                store, _root = _store()
-                store.trust(address, "Synthetic", beacon)
-                self.assertEqual(sync(store, 1, fail_reads=True), ["cuff-unchecked"])
-                self.assertEqual(sum(bucket["n"] for bucket in store.summary(None, "aha")["hours"]), 0)
-                self.assertEqual(store.summary(None, "aha")["clock_waiting"], 1)
-                store.add_reading("00:00:00:00:00:0f", {**parse_measurement(measurement(118, 76, (2024, 8, 1, 9, 0, 0), 60)),
-                                                        "raw": "other"}, "standard", clock="cuff-unchecked")
-                clock = {CURRENT_TIME: clock_payload(datetime.now().astimezone() + offset)}
-                # Another monitor's reading keeps waiting for its own clock.
-                self.assertEqual(sync(store, 2, responses=clock), [settled, settled, "cuff-unchecked"])
+        for beacon in ("transfer", "generic", ""):
+            for clock, settled in ((hour, "cuff-off"), (none, "cuff")):
+                with self.subTest(beacon=beacon, clock=clock):
+                    store, _root = _store()
+                    store.trust(self.ADDRESS, "Synthetic", beacon)
+                    self.assertEqual(self.sync(store, now - 3 * day), ["cuff-unchecked"])
+                    shown = store.summary(None, "aha")
+                    self.assertEqual((sum(bucket["n"] for bucket in shown["hours"]), shown["clock_waiting"]), (0, 1))
+                    other = parse_measurement(measurement(118, 76, (2024, 8, 1, 9, 0, 0), 60))
+                    store.add_reading("00:00:00:00:00:0f", {**other, "raw": "other"}, "standard")
+                    # Another monitor's reading keeps waiting for its own clock.
+                    self.assertEqual(self.sync(store, now - 2 * day, clock=clock), [settled, "cuff-unchecked", settled])
+
+    def test_a_monitor_without_a_clock_has_its_stamps_taken_as_they_are(self) -> None:
+        from datetime import datetime, timedelta
+
         store, _root = _store()
-        store.trust(address, "Synthetic", "generic")
-        self.assertEqual(sync(store, 1, fail_reads=True), ["cuff"])
-        # Once it has answered, it has a clock, and its readings wait for the next answer.
-        clock = {CURRENT_TIME: clock_payload(datetime.now().astimezone() + timedelta(hours=1))}
-        self.assertEqual(sync(store, 2, responses=clock), ["cuff", "cuff-off"])
-        self.assertEqual(sync(store, 3, fail_reads=True), ["cuff", "cuff-off", "cuff-unchecked"])
+        store.trust(self.ADDRESS, "Synthetic", "generic")
+        self.assertEqual(self.sync(store, datetime.now() - timedelta(days=3), clockless=True), ["cuff"])
+
+    def test_a_stamp_from_before_the_clock_was_corrected_elsewhere_is_not_taken_as_right(self) -> None:
+        """The cuff's own menu, another device or a daylight-saving change can correct the clock between syncs."""
+        from datetime import datetime, timedelta
+
+        hour, none = timedelta(hours=1), timedelta(0)
+        for wrong in (-hour, hour, bytes(10)):
+            with self.subTest(wrong=wrong):
+                store, _root = _store()
+                store.trust(self.ADDRESS, "Synthetic", "transfer")
+                now = datetime.now()
+                off = wrong if isinstance(wrong, timedelta) else -hour
+                self.assertEqual(self.sync(store, now + off, clock=wrong), ["cuff-off"])
+                # Taken before the correction and after it, and first delivered now that the clock is right.
+                late = now + off + timedelta(seconds=1)
+                self.assertEqual(self.sync(store, late, now, clock=none), ["cuff-off", "cuff-off", "cuff"])
+                # Later right reads do not move the moment it was corrected.
+                since = store._clock_right_since(self.ADDRESS)
+                self.assertEqual(self.sync(store, now + timedelta(seconds=2), clock=none)[-1], "cuff")
+                self.assertEqual(store._clock_right_since(self.ADDRESS), since)
+
+    def test_a_stamp_that_is_no_date_or_is_later_than_its_arrival_is_off(self) -> None:
+        from pressure.store import _stamp_fits
+
+        self.assertFalse(_stamp_fits("2024-13-01T09:00:00", "", "2024-12-01T09:00:00+00:00"))
+        self.assertFalse(_stamp_fits("2024-12-03T09:00:00", "", "2024-12-01T09:00:00+00:00"))
+        self.assertTrue(_stamp_fits("2024-11-01T09:00:00", "", "2024-12-01T09:00:00+00:00"))
+
+    def test_an_update_remembers_that_the_clock_was_last_found_wrong(self) -> None:
+        from pressure.store import CLOCK_WRONG, Store
+
+        for checked, since in (("0", CLOCK_WRONG), ("1", ""), ("", "")):
+            with self.subTest(clock_checked=checked):
+                store, _root = _store()
+                store.trust(self.ADDRESS, "Synthetic", "transfer")
+                store.put_setting("clock_checked", checked)
+                store._db.execute("ALTER TABLE device DROP COLUMN clock_right_since")
+                store.close()
+                self.assertEqual(Store(store.data_dir, store.state_dir)._clock_right_since(self.ADDRESS), since)
+
+    def test_the_clock_read_keeps_why_the_clock_was_changed(self) -> None:
+        from datetime import datetime
+
+        from pressure.collector import _check_clock
+        from pressure.radio import clock_payload
+
+        store, _root = _store()
+        payload = clock_payload(datetime.now().astimezone())
+        self.assertTrue(_check_clock(payload, store, self.ADDRESS))
+        self.assertTrue(_check_clock(payload[:7], store, self.ADDRESS))
+        bodies = [event["body"] for event in store.telemetry_public(True) if event["kind"] == "clock-read"]
+        self.assertEqual([body.get("adjust_reason") for body in bodies], [None, payload[9]])
+
+    def test_the_link_knows_which_characteristics_the_monitor_offers(self) -> None:
+        import types
+
+        from pressure.blp import BATTERY, CURRENT_TIME
+        from pressure.radio import _BleakLink
+
+        characteristic = types.SimpleNamespace(uuid=CURRENT_TIME.upper(), properties=["read"])
+        service = types.SimpleNamespace(characteristics=[characteristic])
+        link = _BleakLink(types.SimpleNamespace(services=[service]))
+        self.assertTrue(link.offers(CURRENT_TIME))
+        self.assertFalse(link.offers(BATTERY))
 
     def test_a_record_after_the_tail_began_is_marked_too(self) -> None:
         import asyncio

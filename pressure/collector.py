@@ -30,8 +30,8 @@ from pressure.blp import (
     parse_intermediate,
     parse_measurement,
 )
-from pressure.store import Store
-from pressure.trends import CLOCK_OFF, CLOCK_RIGHT, CLOCK_UNCHECKED
+from pressure.store import CLOCK_TOLERANCE_SECONDS, Store
+from pressure.trends import CLOCK_OFF, CLOCK_UNCHECKED
 
 # The cuff hangs up 5.2–5.8 s after its last record; waiting longer leaves the end to it.
 QUIET_SECONDS = 10.0
@@ -40,7 +40,8 @@ RECORD_CHANNELS = {BP_MEASUREMENT, BP_INTERMEDIATE, AND_VENDOR_INDICATE}
 # Records came at most 0.8 s apart, so 2 s without one means the backlog is out. The cuff
 # hangs up 5.2-5.8 s after its last record and reads take about 0.4 s, so at most seven fit.
 TAIL_READ_AFTER_SECONDS = 2.0
-CLOCK_TOLERANCE_SECONDS = 120
+# Where Current Time says why the clock was last changed (by hand, by another device), if the cuff fills it in.
+ADJUST_REASON = 9
 _DEVICE_INFO = {
     "00002a24-0000-1000-8000-00805f9b34fb": "model",
     "00002a26-0000-1000-8000-00805f9b34fb": "firmware",
@@ -65,6 +66,8 @@ class Link(Protocol):
 
     def notify_uuids(self) -> list[str]: ...
 
+    def offers(self, uuid: str) -> bool: ...
+
 
 async def drain(
     link: Link,
@@ -84,7 +87,8 @@ async def drain(
     repeated = 0
     measurement_traffic = 0
     clock_set = False
-    clock = CLOCK_UNCHECKED
+    clock_matched: bool | None = None
+    stamped_by = CLOCK_UNCHECKED
 
     def on_value(uuid: str, data: bytes) -> None:
         nonlocal stored, repeated, measurement_traffic
@@ -107,12 +111,14 @@ async def drain(
             return
         parsed["raw"] = data.hex()
         source = "standard" if key == BP_MEASUREMENT else "vendor"
-        reading_id = store.add_reading(address, parsed, source, clock=clock)
+        reading_id = store.add_reading(address, parsed, source, clock=stamped_by)
         if reading_id is None:
             repeated += 1
             return
         stored += 1
 
+    # Asked now: the list of characteristics is gone once the cuff hangs up.
+    has_clock = link.offers(CURRENT_TIME)
     for uuid in link.notify_uuids():
         if uuid.lower() in RECORD_CHANNELS:
             await link.subscribe(uuid, on_value)
@@ -136,20 +142,22 @@ async def drain(
             device_read = True
             # The cuff hangs up about 3 s after this point; the clock goes before the identity reads.
             clock_matched = await _read_status(link, store, address)
-            if clock_matched is not None:
+            if clock_matched is True:
+                store.settle_clock_right(address)
+            elif clock_matched is False:
                 # Settled before the clock is set. A record still to come was stamped by the same clock.
-                clock = CLOCK_RIGHT if clock_matched else CLOCK_OFF
-                store.settle_clock(address, clock)
-            if clock_matched is False and clock_source is not None and link.is_connected():
-                clock_set = await _set_clock(link, store, address, clock_source())
+                stamped_by = CLOCK_OFF
+                store.settle_clock_off(address)
+                if clock_source is not None and link.is_connected():
+                    clock_set = await _set_clock(link, store, address, clock_source())
             await _read_identity(link, store, address)
             continue
         if now - last_rx > quiet_seconds:
             break
 
-    if store.trusted_beacon(address) == "generic" and not store.clock_answered(address):
-        # A generic monitor that has never answered a clock read may have no clock, so its stamps are taken as they are.
-        store.settle_clock(address, CLOCK_RIGHT)
+    if clock_matched is True or not has_clock:
+        # Records that came after the clock read, or a monitor with no clock to read: its stamps are all there is.
+        store.settle_clock_right(address)
     return {
         "cuff_released": not link.is_connected(),
         "stored": stored,
@@ -223,15 +231,20 @@ def _check_clock(value: bytes, store: Store, address: str) -> bool | None:
     try:
         cuff = datetime(int.from_bytes(value[0:2], "little"), value[2], value[3], value[4], value[5], value[6])
     except ValueError:
-        store.add_telemetry(address, "clock-unknown", {"raw": value[:7].hex()})
         with store.transaction():
+            store.add_telemetry(address, "clock-unknown", {"raw": value[:7].hex()})
+            store.note_clock(address, right=False)
             store.put_setting("clock_checked", "0")
             store.put_setting("clock_skew_seconds", "")
         return False
     skew = abs((cuff - datetime.now()).total_seconds())
     matched = skew <= CLOCK_TOLERANCE_SECONDS
-    store.add_telemetry(address, "clock-read", {"skew_seconds": round(skew), "matched": matched})
+    found = {"skew_seconds": round(skew), "matched": matched}
+    if len(value) > ADJUST_REASON:
+        found["adjust_reason"] = value[ADJUST_REASON]
     with store.transaction():
+        store.add_telemetry(address, "clock-read", found)
+        store.note_clock(address, right=matched)
         store.put_setting("clock_checked", "1" if matched else "0")
         store.put_setting("clock_skew_seconds", str(round(skew)))
     return matched

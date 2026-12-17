@@ -142,6 +142,13 @@ class _BleakLink:
                     found.append(str(characteristic.uuid))
         return found
 
+    def offers(self, uuid: str) -> bool:
+        return any(
+            str(characteristic.uuid).lower() == uuid.lower()
+            for service in self.client.services
+            for characteristic in service.characteristics
+        )
+
     async def subscribe(self, uuid: str, callback) -> None:
         def wrapped(_characteristic, data: bytes) -> None:
             callback(uuid, bytes(data))

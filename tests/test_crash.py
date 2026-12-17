@@ -139,8 +139,8 @@ def _contents(root: Path) -> dict:
     return found
 
 
-def _sync(root: Path, days: tuple[int, ...], fatal: int = 0) -> int:
-    """One sync in a child process, with a cuff an hour off until its clock is set. Returns the exit code."""
+def _sync(root: Path, pulses: tuple[int, ...], fatal: int = 0) -> int:
+    """One sync in a child process, with a cuff an hour behind until its clock is set. Returns the exit code."""
     child = os.fork()
     if child == 0:
         code = 1
@@ -154,9 +154,10 @@ def _sync(root: Path, days: tuple[int, ...], fatal: int = 0) -> int:
                     await super().write(uuid, payload)
                     clock_was_set.touch()
 
-            off = timedelta(0) if clock_was_set.exists() else timedelta(hours=1)
+            off = timedelta(0) if clock_was_set.exists() else timedelta(hours=-1)
+            stamp = (datetime.now() + off).timetuple()[:6]
             link = Cuff(
-                [(BP_MEASUREMENT, measurement(118, 76, (2024, 7, day, 9, 0, 0), 60)) for day in days],
+                [(BP_MEASUREMENT, measurement(118, 76, stamp, pulse)) for pulse in pulses],
                 uuids=[BP_MEASUREMENT],
                 spacing=0.15,
                 responses={CURRENT_TIME: clock_payload(datetime.now().astimezone() + off)},
@@ -232,13 +233,13 @@ class CrashTests(unittest.TestCase):
             with self.subTest(killed_before_step=fatal):
                 root = self._root()
                 # The second record comes after the clock has been read and set.
-                code = _sync(root, (1, 2), fatal)
+                code = _sync(root, (61, 62), fatal)
                 self.assertIn(code, (0, KILLED))
                 first = [row["time_source"] for row in _contents(root)["reading"]]
                 self.assertNotIn("cuff", first)
                 late_reading_seen |= len(first) == 2 and (root / "clock-was-set").exists()
                 was_set = (root / "clock-was-set").exists()
-                self.assertEqual(_sync(root, (3,)), 0)
+                self.assertEqual(_sync(root, (63,)), 0)
                 second = [row["time_source"] for row in _contents(root)["reading"]]
                 self.assertEqual(second, ["cuff-off"] * len(first) + ["cuff" if was_set else "cuff-off"])
             if code != KILLED:

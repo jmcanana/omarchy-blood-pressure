@@ -9,6 +9,7 @@ from pressure.blp import (
     BATTERY,
     BP_FEATURE,
     BP_MEASUREMENT,
+    CURRENT_TIME,
 )
 
 
@@ -18,12 +19,14 @@ class FakeLink:
         packets: list[tuple[str, bytes]],
         *,
         fail_reads: bool = False,
+        clockless: bool = False,
         uuids: list[str] | None = None,
         spacing: float = 0.02,
         responses: dict[str, bytes] | None = None,
     ) -> None:
         self.packets = packets
         self.fail_reads = fail_reads
+        self.clockless = clockless
         self.connected = True
         self.writes: list[tuple[str, bytes]] = []
         self.reads: list[str] = []
@@ -43,6 +46,9 @@ class FakeLink:
 
     def notify_uuids(self) -> list[str]:
         return list(self._uuids)
+
+    def offers(self, uuid: str) -> bool:
+        return not (self.clockless and uuid.lower() == CURRENT_TIME)
 
     async def subscribe(self, uuid: str, callback) -> None:
         self.subscribed.append(uuid.lower())
