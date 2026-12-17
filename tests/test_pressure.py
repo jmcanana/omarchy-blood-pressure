@@ -690,6 +690,10 @@ class PanelPrivacyTests(unittest.TestCase):
         panel = sources[root / "Panel.qml"]
         self.assertIn("commandFile.setText(JSON.stringify(body))", panel)
         self.assertIn('      body.id = root.sessionTag + "-" + root.commandId\n', panel)
+        # The editor takes the keyboard when it opens: without a click, typing went to the panel's shortcuts.
+        self.assertIn("  onEditingChanged: Qt.callLater(root.focusEditor)\n", panel)
+        self.assertIn("      aliasInput.forceActiveFocus()\n", panel)
+        self.assertIn("      blocked: root.editing\n", panel)
         # The two definitions the allowlisted command lines use, pinned exactly.
         self.assertIn('  readonly property string sharePath: root.stateDir + "/pressure-share.png"\n', panel)
         self.assertIn(

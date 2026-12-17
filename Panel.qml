@@ -227,6 +227,15 @@ Panel {
     root.draftCuffUser = person && person.cuff_users && person.cuff_users.length ? person.cuff_users[0] : 1
     root.editing = true
   }
+  onEditingChanged: Qt.callLater(root.focusEditor)
+  function focusEditor() {
+    if (root.editing) {
+      aliasInput.forceActiveFocus()
+      aliasInput.selectAll()
+    } else if (root.opened) {
+      keyCatcher.forceActiveFocus()
+    }
+  }
   function saveEditor() {
     var alias = root.draftAlias.trim()
     if (!alias) return
@@ -254,6 +263,8 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      // While a name is edited, Tab and Escape belong to the editor, not to the panel.
+      blocked: root.editing
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -454,6 +465,7 @@ Panel {
                   font.family: root.family
                   font.pixelSize: Style.font.body
                   onAccepted: root.saveEditor()
+                  Keys.onEscapePressed: root.editing = false
                 }
               }
               Text { text: "Age group"; color: root.ink2; font.family: root.family; font.pixelSize: Style.font.caption }
