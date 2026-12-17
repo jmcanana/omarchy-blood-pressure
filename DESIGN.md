@@ -80,7 +80,7 @@ Morning is 4:00–9:59 and evening is 18:00–1:59 on the cuff clock. Those are 
 
 ## Scan modes
 
-The active scan above makes BlueZ create and update an object for every device in range, and the Omarchy shell (Quickshell 0.3.1) writes a debug line for every property change of every one into its log file, which has no size cap and lives in RAM. On the author's Omarchy desktop (the test machine below) on November 18, 2026 that was 99.7 % of the log: 8.5 M lines from 590 devices in 35 h, the cuff 0.5 %; the file grew 95–99 KB a minute in two 60 s measurements. A passive scan through BlueZ advertisement monitors matching only the cuff's packets would leave every other device alone. A passive trial on November 7 heard nothing; the likeliest cause (R2, November 18) is that the window needs both the company-105 `02` payload and the separate Apple iBeacon tail, and the trial's patterns did not match the Apple packet. Its branch is gone, so that cause is not confirmed. The quiet-only measurement below shows the deafness was not passive scanning as such: on this stack, monitors that include the Apple tail hear the window with no discovery running.
+The active scan above makes BlueZ create and update an object for every device in range, and the Omarchy shell (Quickshell 0.3.1) writes a debug line for every property change of every one into its log file, which has no size cap and lives in RAM. On the author's Omarchy desktop (the test machine below) on November 18, 2026 that was 99.7 % of the log: 8.5 M lines from 590 devices in 35 h, the cuff 0.5 %; the file grew 95–99 KB a minute in two 60 s measurements. A passive scan through BlueZ advertisement monitors matching only the cuff's packets would leave every other device alone. A passive trial on November 7 heard nothing; the likeliest cause is that the window needs both the company-105 `02` payload and the separate Apple iBeacon tail, and the trial's patterns did not match the Apple packet. Its branch is gone, so that cause is not confirmed. The quiet-only measurement below shows the deafness was not passive scanning as such: on this stack, monitors that include the Apple tail hear the window with no discovery running.
 
 So passive scanning is proved in shadow before it is used (`pressure/shadow.py`), as a watched, opt-in trial:
 
@@ -92,7 +92,7 @@ So passive scanning is proved in shadow before it is used (`pressure/shadow.py`)
   - The first Apple value from a trusted cuff in a run writes its length (`apple-shape`), which fixes the tail offset: a standard iBeacon value is 23 bytes.
   - The connect path is unchanged: the monitors are unregistered after the scanner stops and before every connect, and registered again after the scan resumes. Every BlueZ call is bounded at 1 s. A refusal turns them off for the run. A monitor BlueZ releases is unregistered and registered again, at a new object path, within 2 min.
   - **The scan itself is not unchanged.** While any monitor exists, the kernel turns off the controller's duplicate filter for active discovery (Linux 7.2 `hci_active_scan_sync`), and discovery restarts every 10.24 s, so within about 10 s bluetoothd sees every advert of every device in range. The test machine's adapter has no monitor offload. The shell log may therefore grow faster during the trial than without it (not measured).
-  - **Sizing and the stop rule.** During the first trial, measure the log's growth (two 60 s readings of `log.qslog`) once, to size what the duplicate filter costs against the 95–99 KB a minute baseline; the box already ends each trial. Stop early only if `/run/user/1000` passes 80 %: write `active` to `scan-mode` and disable and enable the plugin.
+  - **Sizing and the stop rule.** During the first trial, measure the log's growth (two 60 s readings of `log.qslog`) once, to size what the duplicate filter costs against the 95–99 KB a minute baseline; the box already ends each trial. Stop early only if `$XDG_RUNTIME_DIR` passes 80 % full: write `active` to `scan-mode` and disable and enable the plugin.
 
 **The evidence that switches to passive has two parts, and both are met.** A shadow trial runs beside the active scan, which asks every device for its scan response; a passive scan never receives one. So a trial shows that the patterns match the cuff's packets, not that a passive scan would receive them.
 
@@ -101,7 +101,7 @@ So passive scanning is proved in shadow before it is used (`pressure/shadow.py`)
 
    All four monitors activated, and with `Discovering` false they heard the cuff's idle iBeacon, the START burst (41 company matches), and about 4.5 minutes later the window: window, company, tail and iBeacon matches within one second of each other. The plugin, enabled again while the window was still open, synced that reading.
 
-   Limits: one measurement, and `Discovering` was polled every 10 s, not watched. The script and its logs are kept with the review records.
+   Limits: one measurement, and `Discovering` was polled every 10 s, not watched.
 
 ### Passive mode
 
@@ -141,7 +141,7 @@ So passive scanning is proved in shadow before it is used (`pressure/shadow.py`)
 - **Rollback.** Write `active` to `scan-mode`, then disable and enable the plugin. No database or state file depends on the mode.
 - **What the panel shows.** `status.json` gains `scan` (`active`, `passive` or `shadow`). The device strip names it: "Full scan", "Quiet listening" or "Shadow trial".
 - **What passive must achieve.** Its purpose is the shell log. Measure BlueZ property-change lines per minute in the shell's log (`quickshell log -r "*.debug=true"`, category `quickshell.dbus.properties`), counted rather than sized, because window-title churn also grows the file. Take one hour in passive and one in active at the same hour of day. Passive passes at 10 % of active's rate or less; on November 18 active ran 11–14 thousand lines a minute. Count the objects each sync's 6 s rediscovery creates as a second figure.
-- **Default.** `active` stays the shipped default for this release; passive is opt-in. The evidence is one quiet-only measurement on one adapter and one BlueZ, and the first passive syncs have not run end to end. A user without `Experimental = true` gains nothing from passive. A later release can make `passive` the default after five passive measurements sync with no `window-missed` or fallback, and the log measure passes. James's call.
+- **Default.** `active` stays the shipped default for this release; passive is opt-in. The evidence is one quiet-only measurement on one adapter and one BlueZ, and the first passive syncs have not run end to end. A user without `Experimental = true` gains nothing from passive. A later release can make `passive` the default after five passive measurements sync with no `window-missed` or fallback, and the log measure passes.
 
 ### Choosing the adapter (both modes)
 
@@ -158,7 +158,7 @@ Active stays the default, and the scan itself is unchanged. What changes around 
 | Change | Before | Test | Live check |
 |--|--|--|--|
 | The adapter is chosen by path order, `central` role and `Powered`, and given to the scanner and the client | the watchdog read `hci0`; bleak chose for the scan and the connect | `AdapterTests` (order, roles, the name reaching scanner, client and watchdog) | the first start writes `adapter {"name": "hci0"}`, and the next sync ends `ok` |
-| bluetoothd's owner changing restarts the sidecar on the signal | `Discovering` false at the next 10 s poll | `test_active_mode_restarts_on_a_signalled_owner_change_at_once`, `WatchdogRuleTests.test_owner_rules` | `systemctl restart bluetooth` (James, root): one `scan-lost` `bluetoothd-restarted` within seconds, then scanning |
+| bluetoothd's owner changing restarts the sidecar on the signal | `Discovering` false at the next 10 s poll | `test_active_mode_restarts_on_a_signalled_owner_change_at_once`, `WatchdogRuleTests.test_owner_rules` | `systemctl restart bluetooth` (as root): one `scan-lost` `bluetoothd-restarted` within seconds, then scanning |
 | A resume from sleep restarts it | nothing; a resume that kept `Discovering` true went unseen | `WatchdogRuleTests.test_a_resume_from_sleep_is_a_loss`, `SystemBusTests` | suspend and resume the test machine: one `scan-lost` `resumed-from-sleep`, then the next measurement syncs |
 | An adapter object that leaves the bus restarts it | read as "not a loss yet", for ever | `test_an_adapter_gone_…`; `test_pressure.WatchdogTests.test_an_adapter_that_left_the_bus_is_a_loss` | none safe on the test machine's internal adapter; unit tests only |
 | A power cycle restarts it as `adapter-power-cycle` | the same restart, as `Discovering` false after power-on | `WatchdogRuleTests.test_a_power_cycle_seen_by_signal_or_by_poll` | Bluetooth off and on in Omarchy's panel: one `scan-lost` `adapter-power-cycle`, then scanning |
@@ -174,7 +174,3 @@ The panel writes one command at a time to `command.json` and waits for `response
 - **The sidecar runs each change at most once,** short of a crash in the moment between a change and its record. Closing that moment would need each change and its record in one SQLite transaction, and today every store method commits on its own.
 
   It records each change's id and outcome (`ok` and the error) in a private file (`commands.done`, 0600, the last 64), written before the claimed file is removed. A repeated change (`add_patient`, `rename_patient`, `bind`, `trust`, `dismiss_seen`, `set_under_13`, `set_active`, `guideline`) answers its recorded outcome with `"repeated": true` and does not run; the panel then asks for a fresh summary, as after any change. A repeated read (`summary`, `patients`, `seen`, `telemetry`) runs again.
-
-## Questions for review
-
-Systems: what should the bar be allowed to disclose in a shared room, and is "trust once, then sync on every transfer beacon" the right default for a cuff that also advertises at power-on? Reviewer: does the code match the capture, and which tests are still missing? Adversarial: where does a number, a name, or a medical claim leak, and which beacon will make the scan go deaf?

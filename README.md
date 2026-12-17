@@ -57,7 +57,7 @@ flowchart LR
 ```
 
 - **Connect only while the light flashes.** The cuff advertises a connectable packet only in that window. The sidecar ignores its other beacons: the START burst and the idle iBeacon.
-- **Stay quiet while it sends.** The sidecar subscribes and then sends nothing until the records stop; requests between records made the cuff stop early. After that it reads the battery and the cuff clock, and sets the clock from this computer when it is more than two minutes off, such as after a daylight-saving change.
+- **Stay quiet while it sends.** The sidecar subscribes and then sends nothing until the records stop; requests between records made the cuff stop early. After that it reads the battery and the cuff clock, and sets the clock from this computer when it is more than two minutes off and this computer's own clock is synchronized over the network, such as after a daylight-saving change.
 - **Compute in Python, draw in QML.** `pressure/view.py` computes every position, so the panel draws exactly the bands it classifies with.
 - **By default it scans all the time.** To catch the window, the sidecar keeps a Bluetooth LE scan running, paused only while it syncs. Omarchy's shell logs every nearby device that scan stirs up into a log in RAM with no size cap: about 140 MB a day on one desk on November 18, 2026.
 - **Quiet listening is opt-in.** Listening for the cuff's own packets instead (a passive scan) leaves other devices alone. It needs `Experimental = true` in `/etc/bluetooth/main.conf` (a root change) and an A&D cuff already trusted. To turn it on, write `passive` to `scan-mode` in the plugin's state directory (`~/.local/state/jmcanana.blood-pressure/` by default), then disable and enable the plugin. The panel's device strip then says "Quiet listening". If listening fails, the plugin writes `active` back and scans as before; to turn it off yourself, write `active` and disable and enable the plugin. See [`DESIGN.md`](DESIGN.md#scan-modes).
@@ -75,7 +75,9 @@ Reports for other monitors are welcome.
 
 ## Install
 
-You need Omarchy, a Bluetooth adapter, and Python 3.12 or newer (the sidecar refuses anything older than 3.11 and says so in the panel).
+You need Omarchy, a Bluetooth adapter, and Python 3.12 or newer (3.11 also starts but is untested; the sidecar refuses anything older and says so in the panel).
+
+On Omarchy 4.5 or later, use v0.1.4 or newer: earlier versions lose the theme's colours there and draw the panel in black.
 
 ```sh
 omarchy plugin add https://github.com/jmcanana/omarchy-blood-pressure.git --enable --yes
