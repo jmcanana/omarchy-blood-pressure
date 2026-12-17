@@ -75,9 +75,18 @@ def _seed(root: Path) -> None:
     store.close()
 
 
-def _write_command(root: Path, op: str) -> None:
-    command = {"op": op, "id": f"s-{op}", **CHANGES[op]}
-    (root / "state" / "command.json").write_text(json.dumps(command), encoding="utf-8")
+def _write_command(root: Path, command: dict, name: str = "command.json") -> None:
+    (root / "state" / name).write_text(json.dumps(command), encoding="utf-8")
+
+
+def _leave_as_0_1_4_died(root: Path, command: dict) -> None:
+    """The change saved and on record in the old file, but its claim not yet removed."""
+    store = Store(root / "data", root / "state")
+    store.add_patient(command["alias"])
+    store.close()
+    record = [["s-earlier", True, ""], [command["id"], True, ""]]
+    (root / "state" / "commands.done").write_text(json.dumps(record), encoding="utf-8")
+    _write_command(root, command, "command.claimed")
 
 
 def _serve(root: Path, fatal: int = 0) -> int:
@@ -132,33 +141,51 @@ class CrashTests(unittest.TestCase):
         _seed(root)
         return root
 
+    def _sweep(self, command: dict, leave=_write_command, ok: bool = True) -> dict:
+        """Kill before step 1, 2, … until a run finishes untouched. Returns what an unkilled run leaves."""
+        clean = self._root()
+        leave(clean, command)
+        self.assertEqual(_serve(clean), 0)
+        wanted = _contents(clean)
+        fatal = 1
+        while True:
+            with self.subTest(op=command["op"], killed_before_step=fatal):
+                root = self._root()
+                leave(root, command)
+                code = _serve(root, fatal)
+                if code == KILLED:
+                    self.assertEqual(_serve(root), 0)
+                    # The panel heard nothing, so it sends the same command again.
+                    _write_command(root, command)
+                    self.assertEqual(_serve(root), 0)
+                self.assertIn(code, (0, KILLED))
+                self.assertEqual(_contents(root), wanted)
+                self.assertFalse((root / "state" / "commands.done").exists())
+                answer = json.loads((root / "state" / "response.json").read_text(encoding="utf-8"))
+                self.assertEqual(answer["ok"], ok, answer)
+            if code != KILLED:
+                break
+            fatal += 1
+        self.assertGreater(fatal, 8, "the kill never reached the writes")
+        return wanted
+
     def test_each_change_lands_once_wherever_the_sidecar_dies(self) -> None:
-        for op in CHANGES:
-            clean = self._root()
-            before = _contents(clean)
-            _write_command(clean, op)
-            self.assertEqual(_serve(clean), 0)
-            wanted = _contents(clean)
-            self.assertNotEqual(before, wanted, f"{op} changed nothing, so this would prove nothing")
-            fatal = 1
-            while True:
-                with self.subTest(op=op, killed_before_step=fatal):
-                    root = self._root()
-                    _write_command(root, op)
-                    code = _serve(root, fatal)
-                    if code == KILLED:
-                        self.assertEqual(_serve(root), 0)
-                        # The panel heard nothing, so it sends the same command again.
-                        _write_command(root, op)
-                        self.assertEqual(_serve(root), 0)
-                    self.assertIn(code, (0, KILLED))
-                    self.assertEqual(_contents(root), wanted)
-                    answer = json.loads((root / "state" / "response.json").read_text(encoding="utf-8"))
-                    self.assertTrue(answer["ok"], answer)
-                if code != KILLED:
-                    break
-                fatal += 1
-            self.assertGreater(fatal, 8, "the kill never reached the writes")
+        before = _contents(self._root())
+        for op, fields in CHANGES.items():
+            wanted = self._sweep({"op": op, "id": f"s-{op}", **fields})
+            changed = {table for table in wanted if wanted[table] != before[table]} - {"command_done"}
+            self.assertTrue(changed, f"{op} changed nothing, so this would prove nothing")
+
+    def test_a_failing_change_fails_the_same_wherever_the_sidecar_dies(self) -> None:
+        before = _contents(self._root())
+        wanted = self._sweep({"op": "rename_patient", "id": "s-none", "patient": 99, "alias": "East"}, ok=False)
+        self.assertEqual(wanted["patient"], before["patient"])
+        self.assertEqual([row["error"] for row in wanted["command_done"]], ["unknown patient"])
+
+    def test_an_update_from_0_1_4_lands_once_wherever_the_sidecar_dies(self) -> None:
+        wanted = self._sweep({"op": "add_patient", "id": "s-add", "alias": "South"}, leave=_leave_as_0_1_4_died)
+        self.assertEqual([row["alias"] for row in wanted["patient"]], ["North", "West", "South"])
+        self.assertEqual([row["id"] for row in wanted["command_done"]], ["s-earlier", "s-add"])
 
     def test_every_command_that_changes_something_is_covered(self) -> None:
         import re

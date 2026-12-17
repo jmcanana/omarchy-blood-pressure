@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import signal
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -74,6 +75,9 @@ def _answer(store: Store, command: dict, record_as: str = "") -> dict:
         return body
     except ValueError as exc:
         body = {"ok": False, "error": str(exc)[:80]}
+    except sqlite3.Error:
+        # The database's fault (full, locked), not the command's: nothing was saved, so a re-send may try again.
+        return {"ok": False, "error": "command failed"}
     except Exception:
         body = {"ok": False, "error": "command failed"}
     # The failed change was rolled back, so a crash before this record only means it is tried again.

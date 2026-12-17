@@ -223,12 +223,14 @@ def _check_clock(value: bytes, store: Store, address: str) -> bool | None:
         cuff = datetime(int.from_bytes(value[0:2], "little"), value[2], value[3], value[4], value[5], value[6])
     except ValueError:
         store.add_telemetry(address, "clock-unknown", {"raw": value[:7].hex()})
-        store.put_setting("clock_checked", "0")
-        store.put_setting("clock_skew_seconds", "")
+        with store.transaction():
+            store.put_setting("clock_checked", "0")
+            store.put_setting("clock_skew_seconds", "")
         return False
     skew = abs((cuff - datetime.now()).total_seconds())
     matched = skew <= CLOCK_TOLERANCE_SECONDS
     store.add_telemetry(address, "clock-read", {"skew_seconds": round(skew), "matched": matched})
-    store.put_setting("clock_checked", "1" if matched else "0")
-    store.put_setting("clock_skew_seconds", str(round(skew)))
+    with store.transaction():
+        store.put_setting("clock_checked", "1" if matched else "0")
+        store.put_setting("clock_skew_seconds", str(round(skew)))
     return matched

@@ -790,6 +790,44 @@ class CommandOnceTests(unittest.TestCase):
         self.assertEqual(store.patients(), [])
         self.assertTrue(_run_command(store, {"op": "add_patient", "alias": "North", "id": "s-7"})["ok"])
 
+    def test_a_failed_radio_write_does_not_fail_the_next_change(self) -> None:
+        import sqlite3
+
+        from pressure.sidecar import _run_command
+
+        store, _root = _store()
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.add_telemetry(None, None, {})
+        self.assertFalse(store._db.in_transaction)
+        self.assertTrue(_run_command(store, {"op": "add_patient", "alias": "North", "id": "s-8"})["ok"])
+
+    def test_a_database_failure_is_not_recorded_so_a_re_send_tries_again(self) -> None:
+        import sqlite3
+
+        from pressure.sidecar import _run_command
+
+        store, _root = _store()
+        add = {"op": "add_patient", "alias": "North", "id": "s-9"}
+        with mock.patch.object(store, "record_command", side_effect=sqlite3.OperationalError("full")):
+            self.assertEqual(_run_command(store, add), {"ok": False, "error": "command failed"})
+        self.assertEqual(store.patients(), [])
+        self.assertTrue(_run_command(store, add)["ok"])
+        self.assertEqual(len(store.patients()), 1)
+
+    def test_a_clock_check_saves_its_verdict_and_offset_together(self) -> None:
+        from pressure.collector import _check_clock
+
+        store, _root = _store()
+        save = store.put_setting
+        year_2000 = bytes([0xD0, 0x07, 1, 1, 0, 0, 0])
+        for payload in (year_2000, bytes(7)):
+            with mock.patch.object(store, "put_setting", side_effect=[mock.DEFAULT, RuntimeError], wraps=save):
+                with self.assertRaises(RuntimeError):
+                    _check_clock(payload, store, CUFF)
+            self.assertEqual(store.setting("clock_checked", "never"), "never")
+        self.assertFalse(_check_clock(year_2000, store, CUFF))
+        self.assertEqual(store.setting("clock_checked"), "0")
+
     def test_the_record_keeps_the_last_64(self) -> None:
         from pressure.store import COMMANDS_KEPT
 

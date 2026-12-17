@@ -9,9 +9,10 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 from pathlib import Path
 
 from pressure.blp import mmhg, status_bits
@@ -73,6 +74,17 @@ def _now() -> str:
 def _private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o700)
+
+
+def _one_commit(writer: Callable) -> Callable:
+    """A Store method whose writes are saved together, so one that fails leaves nothing behind it."""
+
+    @wraps(writer)
+    def saved(store: Store, *args: object, **kwargs: object) -> object:
+        with store.transaction():
+            return writer(store, *args, **kwargs)
+
+    return saved
 
 
 class Store:
@@ -183,8 +195,11 @@ class Store:
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
-        """Everything written inside is saved by one commit, or none of it is, whatever the writers called would
-        commit on their own. The block must not await: another task's write would join it."""
+        """Everything written inside is saved by one commit, or none of it is. A transaction inside another joins
+        it. The block must not await: another task's write would join it too."""
+        if self._held:
+            yield
+            return
         self._db.execute("BEGIN IMMEDIATE")
         self._held = True
         try:
@@ -196,10 +211,6 @@ class Store:
         finally:
             self._held = False
 
-    def _commit(self) -> None:
-        if not self._held:
-            self._db.commit()
-
     def setting(self, key: str, default: str = "") -> str:
         row = self._db.execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
@@ -208,28 +219,28 @@ class Store:
         row = self._db.execute("SELECT ok, error FROM command_done WHERE id = ?", (command_id,)).fetchone()
         return {"ok": bool(row["ok"]), "error": row["error"]} if row else None
 
+    @_one_commit
     def record_command(self, command_id: str, ok: bool, error: str) -> None:
         """Keep this command's outcome, and only the last COMMANDS_KEPT of them."""
         cursor = self._db.execute(
             "INSERT INTO command_done(id, ok, error) VALUES(?, ?, ?)", (command_id, int(ok), error)
         )
         self._db.execute("DELETE FROM command_done WHERE seq <= ?", (int(cursor.lastrowid) - COMMANDS_KEPT,))
-        self._commit()
 
+    @_one_commit
     def put_setting(self, key: str, value: str) -> None:
         self._db.execute(
             "INSERT INTO setting(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, value),
         )
-        self._commit()
 
+    @_one_commit
     def add_patient(self, alias: str) -> int:
         cleaned = _clean_alias(alias)
         cursor = self._db.execute(
             "INSERT INTO patient(alias, created_at) VALUES(?, ?)",
             (cleaned, _now()),
         )
-        self._commit()
         patient_id = int(cursor.lastrowid)
         if not self.setting("active_patient"):
             self.put_setting("active_patient", str(patient_id))
@@ -251,17 +262,17 @@ class Store:
             for index, row in enumerate(rows, start=1)
         ]
 
+    @_one_commit
     def rename_patient(self, patient_id: int, alias: str) -> None:
         self._require_patient(patient_id)
         cleaned = _clean_alias(alias)
         self._db.execute("UPDATE patient SET alias = ? WHERE id = ?", (cleaned, patient_id))
-        self._commit()
 
+    @_one_commit
     def set_under_13(self, patient_id: int, under_13: bool) -> None:
         """Adult bands are not applied to a patient under 13."""
         self._require_patient(patient_id)
         self._db.execute("UPDATE patient SET under_13 = ? WHERE id = ?", (int(under_13), patient_id))
-        self._commit()
 
     def guideline_for(self, patient_id: int | None, guideline: str) -> str:
         if patient_id is None:
@@ -269,6 +280,7 @@ class Store:
         row = self._db.execute("SELECT under_13 FROM patient WHERE id = ?", (patient_id,)).fetchone()
         return CHILD if row and row["under_13"] else guideline
 
+    @_one_commit
     def bind(self, address: str, user_byte: int | None, patient_id: int) -> None:
         """Point this cuff user at a patient, including readings already stored."""
         self._require_patient(patient_id)
@@ -291,7 +303,6 @@ class Store:
                 "UPDATE reading SET patient_id = ? WHERE address = ? AND user_byte = ?",
                 (patient_id, lowered, int(user_byte)),
             )
-        self._commit()
 
     def _require_patient(self, patient_id: int) -> None:
         row = self._db.execute("SELECT id FROM patient WHERE id = ?", (patient_id,)).fetchone()
@@ -321,6 +332,7 @@ class Store:
         ).fetchone()
         return int(row["patient_id"]) if row else None
 
+    @_one_commit
     def trust(self, address: str, name: str = "", beacon: str = "") -> None:
         self._db.execute(
             """
@@ -332,7 +344,6 @@ class Store:
             """,
             (address.lower(), name, _now(), beacon),
         )
-        self._commit()
         self.put_setting("last_address", address.lower())
 
     def trusted_beacons(self) -> list[str]:
@@ -351,6 +362,7 @@ class Store:
         row = self._db.execute("SELECT trusted FROM device WHERE address = ?", (address.lower(),)).fetchone()
         return bool(row and row["trusted"])
 
+    @_one_commit
     def remember_pending(self, token: str, address: str, name: str, beacon: str) -> bool:
         """Keep one sighting. The same device repeating the same advert keeps its token, so a Trust tap
         is not outrun by the next advert and the database is not rewritten twenty times a second;
@@ -363,7 +375,6 @@ class Store:
             "INSERT INTO pending(token, address, name, beacon, seen_at) VALUES(?, ?, ?, ?, ?)",
             (token, address.lower(), name, beacon, _now()),
         )
-        self._commit()
         return True
 
     def peek_pending(self, token: str) -> dict | None:
@@ -375,12 +386,12 @@ class Store:
             return None
         return {"token": row["token"], "address": row["address"], "name": row["name"], "beacon": row["beacon"]}
 
+    @_one_commit
     def take_pending(self, token: str) -> dict | None:
         row = self._db.execute("SELECT token, address, name, beacon FROM pending WHERE token = ?", (token,)).fetchone()
         if row is None:
             return None
         self._db.execute("DELETE FROM pending WHERE token = ?", (token,))
-        self._commit()
         return {"token": row["token"], "address": row["address"], "name": row["name"], "beacon": row["beacon"]}
 
     def pending_public(self) -> dict | None:
@@ -418,6 +429,7 @@ class Store:
             public.append(item)
         return public
 
+    @_one_commit
     def add_reading(self, address: str, parsed: dict, source: str, received_at: str | None = None) -> int | None:
         """Returns the new row id, or None for a reading already stored."""
         raw = parsed["raw"]
@@ -453,25 +465,23 @@ class Store:
             )
         except sqlite3.IntegrityError:
             self.add_telemetry(address, "repeat", {"source": source})
-            self._commit()
             return None
-        self._commit()
         return cursor.lastrowid
 
+    @_one_commit
     def mark_clock_off(self, reading_ids: list[int]) -> None:
         """These readings were stamped by a cuff clock found more than two minutes off."""
         self._db.executemany(
             "UPDATE reading SET time_source = ? WHERE id = ? AND time_source = 'cuff'",
             [(CLOCK_OFF, reading_id) for reading_id in reading_ids],
         )
-        self._commit()
 
+    @_one_commit
     def add_telemetry(self, address: str | None, kind: str, body: dict) -> None:
         self._db.execute(
             "INSERT INTO telemetry(address, at, kind, body) VALUES(?, ?, ?, ?)",
             (address.lower() if address else None, _now(), kind, json.dumps(body, sort_keys=True)),
         )
-        self._commit()
 
     def count_telemetry_since(self, kind: str, seconds: float, **body: object) -> int:
         """Rows of one kind written in the last `seconds` whose body holds every given key and value."""
@@ -492,6 +502,7 @@ class Store:
             count += 1
         return count
 
+    @_one_commit
     def update_device(self, address: str, **fields: object) -> None:
         self.trust(address)
         allowed = {
@@ -517,7 +528,6 @@ class Store:
         values.append(_now())
         values.append(address.lower())
         self._db.execute(f"UPDATE device SET {', '.join(assignments)} WHERE address = ?", values)
-        self._commit()
 
     def _clock_skew_minutes(self) -> int | None:
         """Minutes the cuff clock was off at the last check, or None when it matched or was never read."""
