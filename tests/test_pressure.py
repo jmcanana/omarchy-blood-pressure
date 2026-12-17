@@ -1377,17 +1377,44 @@ class ClockSetTests(unittest.TestCase):
         self.assertFalse(_stamp_fits("2024-12-03T09:00:00", "", "2024-12-01T09:00:00+00:00"))
         self.assertTrue(_stamp_fits("2024-11-01T09:00:00", "", "2024-12-01T09:00:00+00:00"))
 
-    def test_an_update_remembers_that_the_clock_was_last_found_wrong(self) -> None:
-        from pressure.store import CLOCK_WRONG, Store
+    def test_an_update_starts_each_monitor_from_its_own_clock_reads(self) -> None:
+        from datetime import datetime
 
-        for checked, since in (("0", CLOCK_WRONG), ("1", ""), ("", "")):
-            with self.subTest(clock_checked=checked):
-                store, _root = _store()
-                store.trust(self.ADDRESS, "Synthetic", "transfer")
-                store.put_setting("clock_checked", checked)
-                store._db.execute("ALTER TABLE device DROP COLUMN clock_right_since")
-                store.close()
-                self.assertEqual(Store(store.data_dir, store.state_dir)._clock_right_since(self.ADDRESS), since)
+        from pressure.store import CLOCK_WRONG, Store, _local
+
+        right, wrong, unknown = ("clock-read", {"matched": True}), ("clock-read", {"matched": False}), ("clock-unknown", {})
+        corrected = "2026-11-02T13:00:00+00:00"
+        cases = {
+            "never read": ([], ""),
+            "always right": ([right, right], ""),
+            "last wrong": ([right, wrong], CLOCK_WRONG),
+            "last unknown": ([right, unknown], CLOCK_WRONG),
+            "corrected": ([wrong, (*right, corrected), right], _local(corrected).isoformat()),
+        }
+        store, _root = _store()
+        # The whole computer's last answer was wrong; it must not reach a monitor that never gave one.
+        store.put_setting("clock_checked", "0")
+        for number, (reads, _since) in enumerate(cases.values()):
+            store.trust(f"00:00:00:00:01:{number:02x}", "Synthetic", "generic")
+            for kind, body, *at in reads:
+                store.add_telemetry(f"00:00:00:00:01:{number:02x}", kind, body)
+                if at:
+                    store._db.execute("UPDATE telemetry SET at = ? WHERE id = last_insert_rowid()", at)
+                    store._db.commit()
+        store._db.execute("ALTER TABLE device DROP COLUMN clock_right_since")
+        store.close()
+        updated = Store(store.data_dir, store.state_dir)
+        for number, (name, (_reads, since)) in enumerate(cases.items()):
+            with self.subTest(name):
+                self.assertEqual(updated._clock_right_since(f"00:00:00:00:01:{number:02x}"), since)
+        # The monitor without a clock has its next reading taken as it is.
+        updated.trust(self.ADDRESS, "Synthetic", "generic")
+        self.assertEqual(self.sync(updated, datetime.now(), clockless=True), ["cuff"])
+
+    def test_no_reading_is_right_while_the_clock_was_last_found_wrong(self) -> None:
+        from pressure.store import CLOCK_WRONG, _stamp_fits
+
+        self.assertFalse(_stamp_fits("2024-12-01T09:00:00", CLOCK_WRONG, "2024-12-02T09:00:00+00:00"))
 
     def test_the_clock_read_keeps_why_the_clock_was_changed(self) -> None:
         from datetime import datetime

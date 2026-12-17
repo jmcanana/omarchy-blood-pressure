@@ -10,7 +10,9 @@ import asyncio
 import json
 import os
 import sqlite3
+import sys
 import tempfile
+import traceback
 import unittest
 from datetime import datetime, timedelta
 from functools import partial
@@ -117,7 +119,10 @@ def _serve(root: Path, fatal: int = 0) -> int:
                 mock.patch.object(sidecar.asyncio, "sleep", idle),
             ):
                 asyncio.run(sidecar._commands_clean(store, root / "state", {}))
+        except BaseException:
+            traceback.print_exc()
         finally:
+            sys.stderr.flush()
             os._exit(code)
     _pid, status = os.waitpid(child, 0)
     return os.waitstatus_to_exitcode(status)
@@ -150,6 +155,19 @@ def _sync(root: Path, pulses: tuple[int, ...], fatal: int = 0) -> int:
             clock_was_set = root / "clock-was-set"
 
             class Cuff(FakeLink):
+                """Sends one record, the rest once its clock has been read, and hangs up: no step waits on a timer
+                that a loaded machine could miss."""
+
+                async def _pump(self) -> None:
+                    records = self.packets
+                    self.packets = records[:1]
+                    await super()._pump()
+                    while CURRENT_TIME not in self.reads:
+                        await asyncio.sleep(0.01)
+                    self.packets = records[1:]
+                    await super()._pump()
+                    self.connected = False
+
                 async def write(self, uuid: str, payload: bytes) -> None:
                     await super().write(uuid, payload)
                     clock_was_set.touch()
@@ -159,13 +177,15 @@ def _sync(root: Path, pulses: tuple[int, ...], fatal: int = 0) -> int:
             link = Cuff(
                 [(BP_MEASUREMENT, measurement(118, 76, stamp, pulse)) for pulse in pulses],
                 uuids=[BP_MEASUREMENT],
-                spacing=0.15,
                 responses={CURRENT_TIME: clock_payload(datetime.now().astimezone() + off)},
             )
             now = partial(clock_payload, datetime.now().astimezone())
-            asyncio.run(drain(link, store, CUFF, quiet_seconds=0.3, first_wait=0.3, tail_after=0.05, clock_source=now))
+            asyncio.run(drain(link, store, CUFF, quiet_seconds=60, first_wait=60, tail_after=0.05, clock_source=now))
             code = 0
+        except BaseException:
+            traceback.print_exc()
         finally:
+            sys.stderr.flush()
             os._exit(code)
     _pid, status = os.waitpid(child, 0)
     return os.waitstatus_to_exitcode(status)

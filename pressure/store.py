@@ -75,6 +75,18 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _local(moment: str) -> datetime:
+    """A stored UTC time as this computer's local time without a zone, which is how the cuff keeps its stamps."""
+    return datetime.fromisoformat(moment).astimezone().replace(tzinfo=None)
+
+
+def _next_right_since(since: str, right: bool, read_at: datetime) -> str:
+    """clock_right_since after one more clock read."""
+    if not right:
+        return CLOCK_WRONG
+    return read_at.isoformat(timespec="seconds") if since == CLOCK_WRONG else since
+
+
 def _stamp_fits(taken_at: str, right_since: str, received_at: str) -> bool:
     """Whether a cuff's stamp lies between the moment its clock became right and the reading's arrival. Stamps
     and `right_since` are local times without a zone, as the cuff keeps them; arrivals are UTC."""
@@ -83,7 +95,7 @@ def _stamp_fits(taken_at: str, right_since: str, received_at: str) -> bool:
         taken = datetime.fromisoformat(taken_at)
     except ValueError:
         return False  # not a date, so not a time of day to rely on either
-    arrived = datetime.fromisoformat(received_at).astimezone().replace(tzinfo=None)
+    arrived = _local(received_at)
     if right_since and (right_since == CLOCK_WRONG or taken < datetime.fromisoformat(right_since) - slack):
         return False
     return taken <= arrived + slack
@@ -210,13 +222,23 @@ class Store:
         if "clock_right_since" not in columns:
             with self.transaction():
                 self._db.execute("ALTER TABLE device ADD COLUMN clock_right_since TEXT NOT NULL DEFAULT ''")
-                if self.setting("clock_checked") == "0":
-                    # The last sync of an earlier version found the clock wrong, and did not say on which monitor.
-                    self._db.execute("UPDATE device SET clock_right_since = ?", (CLOCK_WRONG,))
+                self._derive_clock_right_since()
         patient_columns = {row[1] for row in self._db.execute("PRAGMA table_info(patient)")}
         if "under_13" not in patient_columns:
             self._db.execute("ALTER TABLE patient ADD COLUMN under_13 INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
+
+    def _derive_clock_right_since(self) -> None:
+        """Start each monitor from its own clock reads, which earlier versions kept in the telemetry. A monitor
+        whose clock was never read keeps "", so one without a clock is not called wrong."""
+        since: dict[str, str] = {}
+        for row in self._db.execute(
+            "SELECT address, at, kind, body FROM telemetry WHERE kind IN ('clock-read', 'clock-unknown') ORDER BY id"
+        ):
+            right = row["kind"] == "clock-read" and json.loads(row["body"]).get("matched") is True
+            since[row["address"]] = _next_right_since(since.get(row["address"], ""), right, _local(row["at"]))
+        for address, moment in since.items():
+            self._db.execute("UPDATE device SET clock_right_since = ? WHERE address = ?", (moment, address))
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -500,11 +522,7 @@ class Store:
     def note_clock(self, address: str, *, right: bool) -> None:
         """Keep since when this monitor's clock is known to be right. The first right read after a wrong one
         starts that time, whoever corrected the clock; "" means it has never been found wrong."""
-        since = self._clock_right_since(address)
-        if not right:
-            since = CLOCK_WRONG
-        elif since == CLOCK_WRONG:
-            since = datetime.now().isoformat(timespec="seconds")
+        since = _next_right_since(self._clock_right_since(address), right, datetime.now())
         self._db.execute("UPDATE device SET clock_right_since = ? WHERE address = ?", (since, address.lower()))
 
     def _clock_right_since(self, address: str) -> str:
