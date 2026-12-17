@@ -1,14 +1,15 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // The AHA (or ESC) table as a systolic-by-diastolic map: nested L regions, the latest reading
 // ringed with crosshairs, the previous ten hollow. Positions arrive as lane fractions from view.py.
 Item {
   id: root
   property var model: ({})
-  property color ink: Color.foreground
-  property color ink2: Color.muted
-  property color canvasColor: Color.background
+  property color ink: Commons.Color.foreground
+  property color ink2: Commons.Color.muted
+  property color canvasColor: Commons.Color.background
   property string fontFamily: Style.font.family
   property int labelSize: Style.font.caption
 
@@ -77,7 +78,7 @@ Item {
       }
       if (latest) {
         ctx.setLineDash([2, 3])
-        ctx.strokeStyle = Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.8)
+        ctx.strokeStyle = Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.8)
         ctx.lineWidth = 1
         ctx.beginPath()
         ctx.moveTo(x0, latest.y)
@@ -88,12 +89,12 @@ Item {
         ctx.setLineDash([])
         ctx.beginPath()
         ctx.arc(latest.x, latest.y, 6.5, 0, Math.PI * 2)
-        ctx.strokeStyle = Color.accent
+        ctx.strokeStyle = Commons.Color.accent
         ctx.lineWidth = 1.5
         ctx.stroke()
         ctx.beginPath()
         ctx.arc(latest.x, latest.y, 3.6, 0, Math.PI * 2)
-        ctx.fillStyle = Color.accent
+        ctx.fillStyle = Commons.Color.accent
         ctx.fill()
       }
     }

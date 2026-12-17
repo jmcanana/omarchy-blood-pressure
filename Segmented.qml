@@ -1,12 +1,13 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // A small segmented control: one option highlighted, chosen(index) on tap.
 Rectangle {
   id: root
   property var options: []
   property int current: 0
-  property color ink: Color.foreground
+  property color ink: Commons.Color.foreground
   property string fontFamily: Style.font.family
   property bool compact: false
   signal chosen(int index)
@@ -26,9 +27,9 @@ Rectangle {
         width: parent.width / Math.max(1, root.options.length)
         height: parent.height
         radius: Style.cornerRadius
-        color: index === root.current ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.18) : "transparent"
+        color: index === root.current ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18) : "transparent"
         border.width: index === root.current ? 1 : 0
-        border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.7)
+        border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.7)
         Text {
           anchors.centerIn: parent
           text: parent.modelData

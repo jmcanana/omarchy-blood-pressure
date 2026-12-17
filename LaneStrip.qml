@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // One trend strip: equal-height band lanes with names in a left gutter, day slots on a shared
 // time axis, breaks where more than a day passed, readings joined only within a day.
@@ -9,9 +10,9 @@ Item {
   property var strip: ({})
   property var days: []
   property var breaks: []
-  property color ink: Color.foreground
-  property color ink2: Color.muted
-  property color canvasColor: Color.background
+  property color ink: Commons.Color.foreground
+  property color ink2: Commons.Color.muted
+  property color canvasColor: Commons.Color.background
   property string fontFamily: Style.font.family
   property int labelSize: Style.font.caption
   property int laneHeight: Style.space(15)
@@ -93,12 +94,12 @@ Item {
         var last = q === points.length - 1
         ctx.beginPath()
         ctx.arc(px, py, last ? 4.2 : 2.4, 0, Math.PI * 2)
-        ctx.fillStyle = last ? Color.accent : root.ink
+        ctx.fillStyle = last ? Commons.Color.accent : root.ink
         ctx.fill()
         if (q === root.selected) {
           ctx.beginPath()
           ctx.arc(px, py, 6.5, 0, Math.PI * 2)
-          ctx.strokeStyle = Color.urgent
+          ctx.strokeStyle = Commons.Color.urgent
           ctx.lineWidth = 1.5
           ctx.stroke()
           ctx.lineWidth = 1

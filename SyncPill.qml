@@ -1,13 +1,14 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Header pill: waiting, measuring, syncing, synced or error, each with its own glyph and motion.
 Rectangle {
   id: root
   property string linkState: "idle"
   property var lastSync: null
-  property color ink: Color.foreground
-  property color ink2: Color.muted
+  property color ink: Commons.Color.foreground
+  property color ink2: Commons.Color.muted
   property string fontFamily: Style.font.family
 
   readonly property string mode: {
@@ -45,9 +46,9 @@ Rectangle {
   implicitWidth: row.implicitWidth + Style.space(20)
   implicitHeight: Style.space(26)
   radius: height / 2
-  color: mode === "error" ? Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.10) : Qt.rgba(ink.r, ink.g, ink.b, 0.06)
+  color: mode === "error" ? Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.10) : Qt.rgba(ink.r, ink.g, ink.b, 0.06)
   border.width: 1
-  border.color: mode === "error" ? Color.urgent : Qt.rgba(ink.r, ink.g, ink.b, 0.16)
+  border.color: mode === "error" ? Commons.Color.urgent : Qt.rgba(ink.r, ink.g, ink.b, 0.16)
 
   Row {
     id: row
@@ -76,7 +77,7 @@ Rectangle {
           var c = width / 2, r = width / 2 - 1.5
           ctx.lineWidth = 1.6
           if (root.mode === "error") {
-            ctx.fillStyle = Color.urgent
+            ctx.fillStyle = Commons.Color.urgent
             ctx.beginPath()
             ctx.moveTo(c, 1); ctx.lineTo(width - 1, height - 1); ctx.lineTo(1, height - 1)
             ctx.closePath(); ctx.fill()
@@ -86,14 +87,14 @@ Rectangle {
             ctx.moveTo(1.5, c); ctx.lineTo(c - 1, height - 2.5); ctx.lineTo(width - 1.5, 2.5)
             ctx.stroke()
           } else if (root.mode === "measuring") {
-            ctx.fillStyle = Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.25)
+            ctx.fillStyle = Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.25)
             ctx.beginPath(); ctx.arc(c, c, r * 0.55 * halo, 0, Math.PI * 2); ctx.fill()
-            ctx.fillStyle = Color.accent
+            ctx.fillStyle = Commons.Color.accent
             ctx.beginPath(); ctx.arc(c, c, r * 0.5, 0, Math.PI * 2); ctx.fill()
           } else {
             ctx.strokeStyle = Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.35)
             ctx.beginPath(); ctx.arc(c, c, r, 0, Math.PI * 2); ctx.stroke()
-            ctx.strokeStyle = root.mode === "syncing" ? Color.accent : root.ink
+            ctx.strokeStyle = root.mode === "syncing" ? Commons.Color.accent : root.ink
             ctx.beginPath(); ctx.arc(c, c, r, turn, turn + Math.PI / 2); ctx.stroke()
           }
         }
@@ -115,7 +116,7 @@ Rectangle {
     Text {
       anchors.verticalCenter: parent.verticalCenter
       text: root.label
-      color: root.mode === "error" ? Color.urgent : root.ink
+      color: root.mode === "error" ? Commons.Color.urgent : root.ink
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
     }

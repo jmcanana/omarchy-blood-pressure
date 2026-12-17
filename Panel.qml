@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Direction B, "Map": the latest reading on the systolic-by-diastolic map, then systolic,
@@ -37,8 +38,8 @@ Panel {
     var value = Quickshell.env(name) || ""
     return value.startsWith("/") ? value : root.home + fallback
   }
-  readonly property color ink: Color.popups.text
-  readonly property color surface: Color.popups.background
+  readonly property color ink: Commons.Color.popups.text
+  readonly property color surface: Commons.Color.popups.background
   readonly property color ink2: Qt.rgba(ink.r, ink.g, ink.b, inkAlpha(ink, surface, 4.5))
   readonly property string family: Style.font.family
   readonly property var hero: summary.hero || ({ present: false })
@@ -67,7 +68,7 @@ Panel {
     return 1
   }
   function onAccent() {
-    return contrast(root.surface, Color.accent) >= contrast(root.ink, Color.accent) ? root.surface : root.ink
+    return contrast(root.surface, Commons.Color.accent) >= contrast(root.ink, Commons.Color.accent) ? root.surface : root.ink
   }
 
   function open() {
@@ -305,9 +306,9 @@ Panel {
                   width: (parent.width) / Math.max(1, root.patients.length)
                   height: parent.height
                   radius: Style.cornerRadius
-                  color: active ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16) : "transparent"
+                  color: active ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16) : "transparent"
                   border.width: active ? 1 : 0
-                  border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.7)
+                  border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.7)
                   Text {
                     anchors.left: parent.left
                     anchors.leftMargin: Style.space(12)
@@ -437,7 +438,7 @@ Panel {
                 radius: Style.cornerRadius
                 color: "transparent"
                 border.width: 1
-                border.color: aliasInput.activeFocus ? Color.accent : Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.3)
+                border.color: aliasInput.activeFocus ? Commons.Color.accent : Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.3)
                 TextInput {
                   id: aliasInput
                   anchors.fill: parent
@@ -487,9 +488,9 @@ Panel {
             width: parent.width
             height: setupColumn.implicitHeight + Style.space(28)
             radius: Style.cornerRadius
-            color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.08)
+            color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.08)
             border.width: 1
-            border.color: Color.urgent
+            border.color: Commons.Color.urgent
             Column {
               id: setupColumn
               x: Style.space(16)
@@ -537,9 +538,9 @@ Panel {
             width: parent.width
             height: trustColumn.implicitHeight + Style.space(28)
             radius: Style.cornerRadius
-            color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.08)
+            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
             border.width: 1
-            border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.65)
+            border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.65)
             Column {
               id: trustColumn
               x: Style.space(16)
@@ -600,21 +601,21 @@ Panel {
                 spacing: Style.space(2)
                 Row {
                   spacing: Style.space(6)
-                  Text { text: root.hero.systolic === undefined ? "" : root.hero.systolic; color: root.hero.urgent ? Color.urgent : root.ink; font.family: root.family; font.pixelSize: root.heroSize; font.weight: Font.Light; font.features: { "tnum": 1 } }
+                  Text { text: root.hero.systolic === undefined ? "" : root.hero.systolic; color: root.hero.urgent ? Commons.Color.urgent : root.ink; font.family: root.family; font.pixelSize: root.heroSize; font.weight: Font.Light; font.features: { "tnum": 1 } }
                   Text { anchors.bottom: parent.bottom; anchors.bottomMargin: Style.space(8); text: "SYS"; color: root.ink2; font.family: root.family; font.pixelSize: Style.font.caption }
                 }
                 Row {
                   spacing: Style.space(6)
-                  Text { text: root.hero.diastolic === undefined ? "" : root.hero.diastolic; color: root.hero.urgent ? Color.urgent : root.ink; font.family: root.family; font.pixelSize: root.heroSize; font.weight: Font.Light; font.features: { "tnum": 1 } }
+                  Text { text: root.hero.diastolic === undefined ? "" : root.hero.diastolic; color: root.hero.urgent ? Commons.Color.urgent : root.ink; font.family: root.family; font.pixelSize: root.heroSize; font.weight: Font.Light; font.features: { "tnum": 1 } }
                   Text { anchors.bottom: parent.bottom; anchors.bottomMargin: Style.space(8); text: "DIA"; color: root.ink2; font.family: root.family; font.pixelSize: Style.font.caption }
                 }
                 Text { text: "mmHg"; color: root.ink2; font.family: root.family; font.pixelSize: Style.font.caption }
                 Row {
                   topPadding: Style.space(8)
                   spacing: Style.space(6)
-                  Text { text: "♥"; color: root.hero.irregular ? Color.urgent : root.ink2; font.family: root.family; font.pixelSize: Style.font.title; anchors.verticalCenter: parent.verticalCenter }
+                  Text { text: "♥"; color: root.hero.irregular ? Commons.Color.urgent : root.ink2; font.family: root.family; font.pixelSize: Style.font.title; anchors.verticalCenter: parent.verticalCenter }
                   Text { text: root.hero.pulse === undefined || root.hero.pulse === null ? "–" : root.hero.pulse; color: root.ink; font.family: root.family; font.pixelSize: Style.font.display; font.weight: Font.Light; font.features: { "tnum": 1 } }
-                  Text { anchors.verticalCenter: parent.verticalCenter; text: root.hero.irregular ? "bpm · irregular" : "bpm · cuff pulse"; color: root.hero.irregular ? Color.urgent : root.ink2; font.family: root.family; font.pixelSize: Style.font.caption }
+                  Text { anchors.verticalCenter: parent.verticalCenter; text: root.hero.irregular ? "bpm · irregular" : "bpm · cuff pulse"; color: root.hero.irregular ? Commons.Color.urgent : root.ink2; font.family: root.family; font.pixelSize: Style.font.caption }
                 }
               }
 
@@ -644,7 +645,7 @@ Panel {
                 Text {
                   id: categoryText
                   text: (root.hero.urgent ? "▲ " : "") + (root.hero.category_label || "")
-                  color: root.hero.urgent ? Color.urgent : root.ink
+                  color: root.hero.urgent ? Commons.Color.urgent : root.ink
                   font.family: root.family
                   font.pixelSize: Style.font.heading + 4
                   font.weight: root.hero.urgent ? Font.Bold : Font.DemiBold
@@ -708,17 +709,17 @@ Panel {
             width: parent.width
             height: severeColumn.implicitHeight + Style.space(28)
             radius: Style.cornerRadius
-            color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.08)
+            color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.08)
             border.width: 1
-            border.color: Color.urgent
-            Rectangle { width: Style.space(5); height: parent.height; radius: Style.cornerRadius; color: Color.urgent }
+            border.color: Commons.Color.urgent
+            Rectangle { width: Style.space(5); height: parent.height; radius: Style.cornerRadius; color: Commons.Color.urgent }
             Column {
               id: severeColumn
               x: Style.space(20)
               y: Style.space(14)
               width: parent.width - Style.space(34)
               spacing: Style.space(6)
-              Text { text: "▲ Severe range"; color: Color.urgent; font.family: root.family; font.pixelSize: Style.font.title; font.weight: Font.Bold }
+              Text { text: "▲ Severe range"; color: Commons.Color.urgent; font.family: root.family; font.pixelSize: Style.font.title; font.weight: Font.Bold }
               Text { width: parent.width; wrapMode: Text.WordWrap; text: "If any of these are present, call emergency services now:"; color: root.ink; font.family: root.family; font.pixelSize: Style.font.body }
               Grid {
                 columns: 2
@@ -743,7 +744,7 @@ Panel {
               radius: Style.cornerRadius
               color: "transparent"
               border.width: 1.2
-              border.color: modelData.indexOf("irregular") === 0 ? Color.urgent : Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.3)
+              border.color: modelData.indexOf("irregular") === 0 ? Commons.Color.urgent : Qt.rgba(root.ink.r, root.ink.g, root.ink.b, 0.3)
               Column {
                 id: noticeColumn
                 x: Style.space(14)

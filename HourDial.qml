@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // The 24-hour dial, 0 at the top. Radius is mmHg. Each hour's spoke spans the lowest to highest
 // systolic (bold) and diastolic (light) readings taken in that hour; a single reading is a short
@@ -7,8 +8,8 @@ import qs.Commons
 Item {
   id: root
   property var hours: []
-  property color ink: Color.foreground
-  property color ink2: Color.muted
+  property color ink: Commons.Color.foreground
+  property color ink2: Commons.Color.muted
   property string fontFamily: Style.font.family
   property int labelSize: Style.font.caption
 
@@ -55,7 +56,7 @@ Item {
           ctx.fill()
           continue
         }
-        var colour = item.urgent ? Color.urgent : root.ink
+        var colour = item.urgent ? Commons.Color.urgent : root.ink
         root.spoke(ctx, cx, cy, cos, sin, item.dia_min, item.dia_max, 3, Qt.rgba(colour.r, colour.g, colour.b, 0.45))
         root.spoke(ctx, cx, cy, cos, sin, item.sys_min, item.sys_max, 5, Qt.rgba(colour.r, colour.g, colour.b, 0.95))
       }
