@@ -13,8 +13,10 @@ from statistics import median
 from pressure.categories import URGENT, categorise, crisis
 
 MINIMUM_SIDE = 4
-# time_source of a reading stamped while the cuff clock was more than two minutes off.
+# time_source of a reading the cuff stamped: its clock was right, more than two minutes off, or not yet checked.
+CLOCK_RIGHT = "cuff"
 CLOCK_OFF = "cuff-off"
+CLOCK_UNCHECKED = "cuff-unchecked"
 WIDER_THAN_MMHG = 10
 
 
@@ -38,8 +40,8 @@ def in_evening(hour: int | None) -> bool:
 
 
 def clock_trusted(reading: dict) -> bool:
-    """False for a reading stamped by a cuff clock found off in the same sync: its hour is unreliable."""
-    return reading.get("time_source") != CLOCK_OFF
+    """False for a reading stamped by a cuff clock found off, or not yet checked: its hour is unreliable."""
+    return reading.get("time_source") not in {CLOCK_OFF, CLOCK_UNCHECKED}
 
 
 def period_contrast(readings: list[dict], guideline: str) -> dict:

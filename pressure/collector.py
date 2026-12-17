@@ -31,6 +31,7 @@ from pressure.blp import (
     parse_measurement,
 )
 from pressure.store import Store
+from pressure.trends import CLOCK_OFF, CLOCK_RIGHT, CLOCK_UNCHECKED
 
 # The cuff hangs up 5.2–5.8 s after its last record; waiting longer leaves the end to it.
 QUIET_SECONDS = 10.0
@@ -76,14 +77,14 @@ async def drain(
     clock_source: Callable[[], bytes] | None = None,
 ) -> dict:
     """clock_source gives this computer's time as a Current Time payload; without it the clock is
-    only read. Readings stored while the clock is found off are marked, whether or not it is then set."""
+    only read. A reading is stored as unchecked until the clock has been read, so a sync cut short anywhere
+    never leaves a wrong time looking right; the next clock read from this cuff settles it."""
     await link.pair()
     stored = 0
     repeated = 0
     measurement_traffic = 0
     clock_set = False
-    clock_off = False
-    stored_ids: list[int] = []
+    clock = CLOCK_UNCHECKED
 
     def on_value(uuid: str, data: bytes) -> None:
         nonlocal stored, repeated, measurement_traffic
@@ -106,12 +107,11 @@ async def drain(
             return
         parsed["raw"] = data.hex()
         source = "standard" if key == BP_MEASUREMENT else "vendor"
-        reading_id = store.add_reading(address, parsed, source)
+        reading_id = store.add_reading(address, parsed, source, clock=clock)
         if reading_id is None:
             repeated += 1
             return
         stored += 1
-        stored_ids.append(reading_id)
 
     for uuid in link.notify_uuids():
         if uuid.lower() in RECORD_CHANNELS:
@@ -136,19 +136,20 @@ async def drain(
             device_read = True
             # The cuff hangs up about 3 s after this point; the clock goes before the identity reads.
             clock_matched = await _read_status(link, store, address)
-            if clock_matched is False:
-                clock_off = True
-                store.mark_clock_off(stored_ids)
-                if clock_source is not None and link.is_connected():
-                    clock_set = await _set_clock(link, store, address, clock_source())
+            if clock_matched is not None:
+                # Settled before the clock is set. A record still to come was stamped by the same clock.
+                clock = CLOCK_RIGHT if clock_matched else CLOCK_OFF
+                store.settle_clock(address, clock)
+            if clock_matched is False and clock_source is not None and link.is_connected():
+                clock_set = await _set_clock(link, store, address, clock_source())
             await _read_identity(link, store, address)
             continue
         if now - last_rx > quiet_seconds:
             break
 
-    if clock_off:
-        # A record after the tail began was stamped by the same clock.
-        store.mark_clock_off(stored_ids)
+    if clock == CLOCK_UNCHECKED and store.trusted_beacon(address) != "transfer":
+        # A generic monitor may have no clock to read, so its stamps are taken as they are.
+        store.settle_clock(address, CLOCK_RIGHT)
     return {
         "cuff_released": not link.is_connected(),
         "stored": stored,

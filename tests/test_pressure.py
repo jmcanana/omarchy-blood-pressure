@@ -1291,6 +1291,36 @@ class ClockSetTests(unittest.TestCase):
                 self.assertEqual(sum(bucket["n"] for bucket in shown["hours"]), 0 if source == "cuff-off" else 2)
                 self.assertEqual(period_contrast(readings, "aha")["morning_n"], 0 if source == "cuff-off" else 2)
 
+    def test_a_sync_that_could_not_read_the_clock_is_settled_by_the_next(self) -> None:
+        import asyncio
+        from datetime import datetime, timedelta
+
+        from pressure.blp import BP_MEASUREMENT, CURRENT_TIME
+        from pressure.radio import clock_payload
+
+        address = "00:00:00:00:00:0e"
+
+        def sync(store, day, **link_options) -> list[str]:
+            record = measurement(118, 76, (2024, 7, day, 9, 0, 0), 60)
+            link = FakeLink([(BP_MEASUREMENT, record)], uuids=[BP_MEASUREMENT], **link_options)
+            asyncio.run(drain(link, store, address, quiet_seconds=0.3, first_wait=0.3, tail_after=0.1))
+            return [item["time_source"] for item in store.readings_for(None)]
+
+        for offset, settled in ((timedelta(hours=1), "cuff-off"), (timedelta(0), "cuff")):
+            with self.subTest(offset=offset):
+                store, _root = _store()
+                store.trust(address, "Synthetic", "transfer")
+                self.assertEqual(sync(store, 1, fail_reads=True), ["cuff-unchecked"])
+                self.assertEqual(sum(bucket["n"] for bucket in store.summary(None, "aha")["hours"]), 0)
+                store.add_reading("00:00:00:00:00:0f", {**parse_measurement(measurement(118, 76, (2024, 8, 1, 9, 0, 0), 60)),
+                                                        "raw": "other"}, "standard", clock="cuff-unchecked")
+                clock = {CURRENT_TIME: clock_payload(datetime.now().astimezone() + offset)}
+                # Another monitor's reading keeps waiting for its own clock.
+                self.assertEqual(sync(store, 2, responses=clock), [settled, settled, "cuff-unchecked"])
+        store, _root = _store()
+        store.trust(address, "Synthetic", "generic")
+        self.assertEqual(sync(store, 1, fail_reads=True), ["cuff"])
+
     def test_a_record_after_the_tail_began_is_marked_too(self) -> None:
         import asyncio
         from datetime import datetime, timedelta

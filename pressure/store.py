@@ -18,7 +18,7 @@ from pathlib import Path
 from pressure.blp import mmhg, status_bits
 from pressure import view
 from pressure.categories import CHILD, reading_concern
-from pressure.trends import CLOCK_OFF, notices, period_contrast
+from pressure.trends import CLOCK_RIGHT, CLOCK_UNCHECKED, notices, period_contrast
 
 # Outcomes of finished commands kept for a re-sent or replayed command to find.
 COMMANDS_KEPT = 64
@@ -430,8 +430,11 @@ class Store:
         return public
 
     @_one_commit
-    def add_reading(self, address: str, parsed: dict, source: str, received_at: str | None = None) -> int | None:
-        """Returns the new row id, or None for a reading already stored."""
+    def add_reading(
+        self, address: str, parsed: dict, source: str, received_at: str | None = None, clock: str = CLOCK_RIGHT
+    ) -> int | None:
+        """Returns the new row id, or None for a reading already stored. `clock` is what is known of the cuff
+        clock that stamped it."""
         raw = parsed["raw"]
         systolic, diastolic = mmhg(parsed)
         bits = status_bits(parsed.get("status"))
@@ -450,7 +453,7 @@ class Store:
                     address.lower(),
                     user_byte,
                     parsed.get("taken_at"),
-                    "cuff" if parsed.get("taken_at") else "host",
+                    clock if parsed.get("taken_at") else "host",
                     received_at or _now(),
                     systolic,
                     diastolic,
@@ -469,11 +472,11 @@ class Store:
         return cursor.lastrowid
 
     @_one_commit
-    def mark_clock_off(self, reading_ids: list[int]) -> None:
-        """These readings were stamped by a cuff clock found more than two minutes off."""
-        self._db.executemany(
-            "UPDATE reading SET time_source = ? WHERE id = ? AND time_source = 'cuff'",
-            [(CLOCK_OFF, reading_id) for reading_id in reading_ids],
+    def settle_clock(self, address: str, clock: str) -> None:
+        """Give this monitor's unchecked readings their answer, those of an earlier sync cut short included."""
+        self._db.execute(
+            "UPDATE reading SET time_source = ? WHERE address = ? AND time_source = ?",
+            (clock, address.lower(), CLOCK_UNCHECKED),
         )
 
     @_one_commit

@@ -1,4 +1,5 @@
-"""Kill the sidecar's command loop at every step and start it again: each change must land exactly once.
+"""Kill the sidecar at every step and start it again: each change must land exactly once, and no reading stamped by
+a wrong cuff clock may look right.
 
 The child process dies by os._exit, so nothing is flushed, rolled back or cleaned up by Python. Synthetic data only.
 """
@@ -11,10 +12,16 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
 from pressure import sidecar
+from pressure.blp import BP_MEASUREMENT, CURRENT_TIME
+from pressure.collector import drain
+from pressure.fake import FakeLink, measurement
+from pressure.radio import clock_payload
 from pressure.store import Store
 
 CUFF = "aa:bb:cc:dd:ee:01"
@@ -132,6 +139,37 @@ def _contents(root: Path) -> dict:
     return found
 
 
+def _sync(root: Path, days: tuple[int, ...], fatal: int = 0) -> int:
+    """One sync in a child process, with a cuff an hour off until its clock is set. Returns the exit code."""
+    child = os.fork()
+    if child == 0:
+        code = 1
+        try:
+            store = Store(root / "data", root / "state")
+            store._db = _SteppedConnection(store._db, _Steps(fatal))
+            clock_was_set = root / "clock-was-set"
+
+            class Cuff(FakeLink):
+                async def write(self, uuid: str, payload: bytes) -> None:
+                    await super().write(uuid, payload)
+                    clock_was_set.touch()
+
+            off = timedelta(0) if clock_was_set.exists() else timedelta(hours=1)
+            link = Cuff(
+                [(BP_MEASUREMENT, measurement(118, 76, (2024, 7, day, 9, 0, 0), 60)) for day in days],
+                uuids=[BP_MEASUREMENT],
+                spacing=0.15,
+                responses={CURRENT_TIME: clock_payload(datetime.now().astimezone() + off)},
+            )
+            now = partial(clock_payload, datetime.now().astimezone())
+            asyncio.run(drain(link, store, CUFF, quiet_seconds=0.3, first_wait=0.3, tail_after=0.05, clock_source=now))
+            code = 0
+        finally:
+            os._exit(code)
+    _pid, status = os.waitpid(child, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
 @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
 class CrashTests(unittest.TestCase):
     def _root(self) -> Path:
@@ -186,6 +224,28 @@ class CrashTests(unittest.TestCase):
         wanted = self._sweep({"op": "add_patient", "id": "s-add", "alias": "South"}, leave=_leave_as_0_1_4_died)
         self.assertEqual([row["alias"] for row in wanted["patient"]], ["North", "West", "South"])
         self.assertEqual([row["id"] for row in wanted["command_done"]], ["s-earlier", "s-add"])
+
+    def test_a_wrong_time_never_looks_right_wherever_the_sync_dies(self) -> None:
+        fatal = 1
+        late_reading_seen = False
+        while True:
+            with self.subTest(killed_before_step=fatal):
+                root = self._root()
+                # The second record comes after the clock has been read and set.
+                code = _sync(root, (1, 2), fatal)
+                self.assertIn(code, (0, KILLED))
+                first = [row["time_source"] for row in _contents(root)["reading"]]
+                self.assertNotIn("cuff", first)
+                late_reading_seen |= len(first) == 2 and (root / "clock-was-set").exists()
+                was_set = (root / "clock-was-set").exists()
+                self.assertEqual(_sync(root, (3,)), 0)
+                second = [row["time_source"] for row in _contents(root)["reading"]]
+                self.assertEqual(second, ["cuff-off"] * len(first) + ["cuff" if was_set else "cuff-off"])
+            if code != KILLED:
+                break
+            fatal += 1
+        self.assertEqual(len(first), 2)
+        self.assertTrue(late_reading_seen)
 
     def test_every_command_that_changes_something_is_covered(self) -> None:
         import re
